@@ -1,0 +1,140 @@
+import Foundation
+
+/// Single entry point the UI uses to talk to OpenCode (or to the demo).
+@MainActor
+final class OpenCodeRepository: ChatDataSource {
+    private let settings: SettingsStore
+    private let demo: DemoBackend
+
+    init(settings: SettingsStore, demo: DemoBackend) {
+        self.settings = settings
+        self.demo = demo
+    }
+
+    /// True while "Try demo" is on: everything is answered locally, nothing goes to the network.
+    var isDemo: Bool { settings.serverUrl == DemoData.url }
+
+    private var client: OpenCodeClient { OpenCodeClient(baseURL: settings.serverUrl, token: settings.token) }
+
+    func startDemo() {
+        demo.reset()
+        settings.setToken("")
+        settings.setProjectDir("")
+        settings.setServerUrl(DemoData.url)
+    }
+
+    func testConnection(_ baseUrl: String, token: String? = nil) async throws -> ServerInfo {
+        if baseUrl == DemoData.url { return demo.info() }
+        let info = try await OpenCodeClient(baseURL: baseUrl, token: token ?? settings.token).object("GET", "api/info")
+        return Mappers.serverInfo(info)
+    }
+
+    /// The first address that answers, in the server's order; nil if none do.
+    func firstReachable(_ candidates: [String]) async -> String? {
+        for candidate in candidates {
+            if await OpenCodeClient.isReachable(candidate) { return candidate }
+        }
+        return nil
+    }
+
+    /// Redeems a one-time pairing code and returns the resulting session token.
+    func redeemPairingCode(_ baseUrl: String, code: String) async throws -> String {
+        let response = try await OpenCodeClient(baseURL: baseUrl, token: "").object("GET", "auth/connect/" + Net.segment(code))
+        return response.str("token") ?? ""
+    }
+
+    func sessions(search: String? = nil) async throws -> [Session] {
+        if isDemo { return demo.sessions(search: search) }
+        var query = [URLQueryItem(name: "limit", value: "50"), URLQueryItem(name: "order", value: "desc")]
+        if let search = search?.nonBlank { query.append(URLQueryItem(name: "search", value: search)) }
+        return Mappers.sessions(try await client.object("GET", "api/session", query: query))
+    }
+
+    func session(_ id: String) async throws -> Session {
+        if isDemo { return try demo.session(id) }
+        return Mappers.session(try await client.object("GET", "api/session/" + Net.segment(id)))
+    }
+
+    /// Creates a chat in `directory`. Without a folder OpenCode would use the folder its
+    /// server was started from, and the chat wouldn't show up in the project's history.
+    func createSession(directory: String?) async throws -> Session {
+        if isDemo { return demo.createSession(directory: directory) }
+        var body: JSONObject = [:]
+        if !settings.agent.isEmpty { body["agent"] = settings.agent }
+        let parts = settings.model.split(separator: "/", maxSplits: 1).map(String.init)
+        if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
+            body["model"] = ["providerID": parts[0], "id": parts[1]]
+        }
+        if let directory = directory?.nonBlank { body["location"] = ["directory": directory] }
+        return Mappers.session(try await client.object("POST", "api/session", body: body))
+    }
+
+    func projects() async throws -> [Project] {
+        if isDemo { return demo.projects() }
+        return Mappers.projects(try await client.any("api/project"))
+    }
+
+    func moveSession(_ id: String, directory: String) async throws {
+        if isDemo { demo.moveSession(id, directory: directory); return }
+        _ = try await client.data("POST", "api/session/\(Net.segment(id))/move", body: ["directory": directory])
+    }
+
+    var savedProjectDir: String { settings.projectDir }
+    func saveProjectDir(_ directory: String) { settings.setProjectDir(directory) }
+
+    func deleteSession(_ id: String) async throws {
+        if isDemo { demo.deleteSession(id); return }
+        _ = try await client.data("DELETE", "api/session/" + Net.segment(id))
+    }
+
+    func messages(_ id: String) async throws -> [ChatMessage] {
+        if isDemo { return demo.messages(id) }
+        let query = [URLQueryItem(name: "limit", value: "200"), URLQueryItem(name: "order", value: "desc")]
+        return Mappers.messages(try await client.object("GET", "api/session/\(Net.segment(id))/message", query: query))
+    }
+
+    func sendPrompt(_ id: String, text: String) async throws {
+        if isDemo { demo.sendPrompt(id, text: text); return }
+        _ = try await client.data("POST", "api/session/\(Net.segment(id))/prompt", body: ["text": text])
+    }
+
+    func interrupt(_ id: String) async throws {
+        if isDemo { demo.interrupt(id); return }
+        _ = try await client.data("POST", "api/session/\(Net.segment(id))/interrupt")
+    }
+
+    func permissions(_ id: String) async throws -> [PermissionRequest] {
+        if isDemo { return demo.permissions(id) }
+        return Mappers.permissions(try await client.object("GET", "api/session/\(Net.segment(id))/permission"))
+    }
+
+    func replyPermission(sessionId: String, requestId: String, decision: String) async throws {
+        if isDemo { demo.replyPermission(sessionId: sessionId, requestId: requestId, decision: decision); return }
+        _ = try await client.data("POST", "api/session/\(Net.segment(sessionId))/permission/\(Net.segment(requestId))/reply",
+                                  body: ["decision": decision])
+    }
+
+    func agents() async throws -> [AgentInfo] {
+        if isDemo { return demo.agents() }
+        return Mappers.agents(try await client.object("GET", "api/agent"))
+    }
+
+    func models() async throws -> [ModelInfo] {
+        if isDemo { return demo.models() }
+        return Mappers.models(try await client.object("GET", "api/model"))
+    }
+
+    func events() -> AsyncStream<ServerEvent> {
+        if isDemo { return demo.events() }
+        let settings = self.settings
+        return EventStream.events { settings.isConfigured ? (url: settings.serverUrl, token: settings.token) : nil }
+    }
+
+    func readFile(directory: String?, path: String) async throws -> Data {
+        if isDemo { return try demo.readFile(path: path) }
+        // The path is already URL-safe (".candy/shots/…png"); keep its slashes.
+        var headers: [String: String] = [:]
+        if let directory { headers["x-opencode-directory"] = Net.formEncode(directory) }
+        return try await client.data("GET", "api/fs/read/" + path, headers: headers)
+    }
+}

@@ -1,0 +1,243 @@
+import Foundation
+
+private extension String {
+    func replacing(regex: NSRegularExpression, with template: String) -> String {
+        regex.stringByReplacingMatches(in: self, range: NSRange(location: 0, length: (self as NSString).length), withTemplate: template)
+    }
+}
+
+// MARK: - Call Candy prompts
+
+/// Text helpers for "Call Candy": what is sent to the agent and what gets read aloud.
+enum CallScript {
+    private static let marker = "[Candy call] "
+    private static let noteStart = "\n\n(I'm on a voice call"
+    private static let note = noteStart + " and can't see the screen. Start your reply with one line " +
+        "\"SAY: ...\": one or two short sentences I can listen to, no code and no file paths. " +
+        "Then continue normally.)"
+
+    private static let say = try! NSRegularExpression(pattern: #"(?im)^\s*[*_]*SAY[*_]*\s*:\s*[*_]*\s*(.+?)\s*$"#)
+    private static let codeBlock = try! NSRegularExpression(pattern: #"```[\s\S]*?(```|$)"#)
+    private static let inlineCode = try! NSRegularExpression(pattern: #"`[^`]*`"#)
+    private static let markdown = try! NSRegularExpression(pattern: #"[*_#>]+"#)
+    private static let spaces = try! NSRegularExpression(pattern: #"\s+"#)
+    private static let sentenceBreak = try! NSRegularExpression(pattern: #"(?<=[.!?])\s+"#)
+    private static let maxSpoken = 280
+
+    static func prompt(_ heard: String) -> String { marker + heard.trimmed() + note }
+
+    /// What the user said, if `userText` is a call turn; nil for normal messages.
+    static func heardText(_ userText: String) -> String? {
+        guard userText.hasPrefix(marker) else { return nil }
+        return String(userText.dropFirst(marker.count)).substring(before: noteStart).trimmed()
+    }
+
+    /// The short line to read aloud: the reply's SAY line, or its first sentences without code.
+    static func spoken(_ reply: String) -> String {
+        let ns = reply as NSString
+        if let match = say.firstMatch(in: reply, range: NSRange(location: 0, length: ns.length)),
+           match.range(at: 1).location != NSNotFound {
+            let line = ns.substring(with: match.range(at: 1))
+            return clip(line.replacing(regex: markdown, with: "").trimmed())
+        }
+        let stripped = reply
+            .replacing(regex: codeBlock, with: " ")
+            .replacing(regex: inlineCode, with: " ")
+            .replacing(regex: markdown, with: "")
+        let plain = stripped
+            .components(separatedBy: "\n")
+            .map { line -> String in
+                let t = line.trimmed()
+                return t.hasPrefix("- ") ? String(t.dropFirst(2)) : t
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .replacing(regex: spaces, with: " ")
+            .trimmed()
+        if plain.isEmpty { return "Done. The details are on the screen." }
+
+        // Split after sentence punctuation, keep the first two sentences.
+        let pns = plain as NSString
+        var sentences: [String] = []
+        var start = 0
+        for m in sentenceBreak.matches(in: plain, range: NSRange(location: 0, length: pns.length)) {
+            sentences.append(pns.substring(with: NSRange(location: start, length: m.range.location - start)))
+            start = m.range.location + m.range.length
+        }
+        sentences.append(pns.substring(from: start))
+        return clip(sentences.prefix(2).joined(separator: " "))
+    }
+
+    private static func clip(_ text: String) -> String {
+        guard text.count > maxSpoken else { return text }
+        let cut = String(text.prefix(maxSpoken))
+        if let space = cut.range(of: " ", options: .backwards) {
+            return String(cut[..<space.lowerBound]) + "…"
+        }
+        return cut + "…"
+    }
+}
+
+// MARK: - Dictation
+
+/// A draft plus its caret/selection, in UTF-16 offsets (what UITextView uses).
+struct DraftValue: Equatable {
+    var text: String
+    var selection: NSRange
+
+    init(_ text: String = "", selection: NSRange? = nil) {
+        self.text = text
+        self.selection = selection ?? NSRange(location: (text as NSString).length, length: 0)
+    }
+}
+
+enum Dictation {
+    /// Insert at the caret (or replace a selection) without changing the rest of a draft.
+    static func insert(_ transcript: String, into draft: DraftValue) -> DraftValue {
+        let spoken = transcript.trimmed()
+        if spoken.isEmpty { return draft }
+        let ns = draft.text as NSString
+        let length = ns.length
+        let start = min(max(draft.selection.location, 0), length)
+        let end = min(max(draft.selection.location + draft.selection.length, start), length)
+        let before = ns.substring(to: start)
+        let after = ns.substring(from: end)
+
+        var prefix = ""
+        if let last = before.last, !last.isWhitespace, !"([{/".contains(last) { prefix = " " }
+        var suffix = ""
+        if let first = after.first, !first.isWhitespace, !".,!?;:)]}/".contains(first) { suffix = " " }
+
+        let insert = prefix + spoken + suffix
+        let caret = (before as NSString).length + (insert as NSString).length
+        return DraftValue(before + insert + after, selection: NSRange(location: caret, length: 0))
+    }
+
+    /// Joins transcript pieces with one space.
+    static func join(_ left: String, _ right: String) -> String {
+        [left.trimmed(), right.trimmed()].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// Logarithmic microphone meter (0…1); silence stays at zero, normal speech is visible.
+    static func level(_ samples: [Float]) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        let rms = sqrt(samples.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(samples.count))
+        guard rms > 0 else { return 0 }
+        return Float(min(max((20 * log10(rms) + 55) / 55, 0), 1))
+    }
+
+    /// Normalized floats to little-endian 16-bit PCM (Sarvam's `linear16`).
+    static func pcm16(_ samples: [Float]) -> Data {
+        var data = Data(capacity: samples.count * 2)
+        for sample in samples {
+            let v = Int16(max(-1, min(1, sample)) * 32767)
+            data.append(UInt8(truncatingIfNeeded: v))
+            data.append(UInt8(truncatingIfNeeded: v >> 8))
+        }
+        return data
+    }
+}
+
+// MARK: - Sarvam transcript
+
+/// Live transcript keyed by Sarvam's utterance index: finals replace partials.
+final class SarvamTranscript: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finals: [Int: String] = [:]
+    private var partials: [Int: String] = [:]
+
+    func partial(_ index: Int, _ text: String) {
+        lock.lock(); defer { lock.unlock() }
+        if finals[index] == nil { partials[index] = text }
+    }
+
+    func final(_ index: Int, _ text: String) {
+        lock.lock(); defer { lock.unlock() }
+        finals[index] = text
+        partials[index] = nil
+    }
+
+    func clear() {
+        lock.lock(); defer { lock.unlock() }
+        finals.removeAll(); partials.removeAll()
+    }
+
+    var text: String {
+        lock.lock(); defer { lock.unlock() }
+        var all = partials
+        for (k, v) in finals { all[k] = v }
+        return all.keys.sorted().reduce("") { Dictation.join($0, all[$1] ?? "") }
+    }
+
+    static func friendlyError(code: String?, status: Int?, message: String?) -> String {
+        if status == 401 || status == 403 || code == "invalid_api_key_error" {
+            return "Sarvam rejected the API key. Check it in Settings → Voice input."
+        }
+        if code == "insufficient_quota_error" { return "Your Sarvam credits are used up. Top up at dashboard.sarvam.ai." }
+        if status == 429 || code == "rate_limit_exceeded_error" { return "Sarvam is busy. Please try again in a moment." }
+        return "Sarvam speech stopped\(message.map { ": \($0)" } ?? ""). Please try again."
+    }
+
+    static func url(script: String) -> URL {
+        var c = URLComponents()
+        c.scheme = "wss"
+        c.host = "api.sarvam.ai"
+        c.path = "/speech-to-text-realtime/ws"
+        c.queryItems = [
+            URLQueryItem(name: "language_code", value: "auto"),
+            URLQueryItem(name: "model", value: "saaras:v3-realtime"),
+            URLQueryItem(name: "mode", value: script),
+            URLQueryItem(name: "encoding", value: "linear16"),
+            URLQueryItem(name: "sample_rate", value: "16000"),
+            URLQueryItem(name: "prompt", value: "Dictating a message to a coding assistant: code, bug, function, API, file, commit, GitHub, test, build, error."),
+        ]
+        return c.url!
+    }
+
+    static let scriptMixed = "codemix"
+    static let scriptRoman = "translit"
+}
+
+// MARK: - Voice modes
+
+/// `live` modes stream text while you speak. iOS uses Apple's speech recognizer
+/// where Android used Google's, and Sarvam for Hinglish on both.
+enum VoiceMode: String, CaseIterable, Identifiable {
+    case sarvamHinglish = "sarvam-hinglish"
+    case appleEnglishIndia = "apple-en-in"
+    case appleHindi = "apple-hi-in"
+    case englishOnDevice = "english-on-device"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .sarvamHinglish: return "Hinglish · Sarvam"
+        case .appleEnglishIndia: return "English (India) · Apple"
+        case .appleHindi: return "Hindi · Apple"
+        case .englishOnDevice: return "English · on this iPhone"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .sarvamHinglish: return "Live, best for Hinglish. Paid (~₹30/hour of audio), needs your API key."
+        case .appleEnglishIndia: return "Live, fast and accurate. Uses Apple speech."
+        case .appleHindi: return "Live Hindi and Hinglish. Uses Apple speech."
+        case .englishOnDevice: return "Live, audio never leaves the phone. English only."
+        }
+    }
+
+    var sarvam: Bool { self == .sarvamHinglish }
+
+    /// Locale for Apple's recognizer.
+    var locale: String {
+        switch self {
+        case .sarvamHinglish, .appleEnglishIndia: return "en-IN"
+        case .appleHindi: return "hi-IN"
+        case .englishOnDevice: return "en-US"
+        }
+    }
+
+    var onDeviceOnly: Bool { self == .englishOnDevice }
+}

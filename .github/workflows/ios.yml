@@ -20,12 +20,16 @@ jobs:
 
   build:
     name: Build unsigned IPA
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
-      - name: Show Xcode
-        run: xcodebuild -version
+      - name: Use the newest Xcode
+        run: |
+          # Newest installed release Xcode (App Store uploads need the iOS 26 SDK or later; betas can't upload).
+          xc=$(python3 -c 'import glob,re; a=[x for x in glob.glob("/Applications/Xcode_*.app") if "beta" not in x.lower()]; print(max(a, key=lambda x: [int(n) for n in re.findall(r"\d+", x.split("Xcode_")[1])]) if a else "/Applications/Xcode.app")')
+          sudo xcode-select -s "$xc"
+          xcodebuild -version
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -71,9 +75,16 @@ jobs:
     name: Upload to TestFlight
     needs: [core-tests, build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+
+      - name: Use the newest Xcode
+        run: |
+          # Newest installed release Xcode (App Store uploads need the iOS 26 SDK or later; betas can't upload).
+          xc=$(python3 -c 'import glob,re; a=[x for x in glob.glob("/Applications/Xcode_*.app") if "beta" not in x.lower()]; print(max(a, key=lambda x: [int(n) for n in re.findall(r"\d+", x.split("Xcode_")[1])]) if a else "/Applications/Xcode.app")')
+          sudo xcode-select -s "$xc"
+          xcodebuild -version
 
       - name: Install XcodeGen
         run: brew install xcodegen

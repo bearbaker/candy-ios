@@ -66,3 +66,50 @@ jobs:
         with:
           name: build-log
           path: build.log
+
+  testflight:
+    name: Upload to TestFlight
+    needs: [core-tests, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      # The archive is built unsigned; Xcode signs it at export with a cloud-managed
+      # distribution certificate through the App Store Connect key, so no device or
+      # certificate has to be kept anywhere.
+      - name: Archive, sign and upload
+        env:
+          KEY: ${{ secrets.ASC_KEY_P8 }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM_ID: QLKLMZHH2G
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$RUNNER_TEMP/AuthKey.p8"' EXIT
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8"
+                -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID")
+
+          xcodebuild archive -quiet -project Candy.xcodeproj -scheme Candy \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Candy.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" CODE_SIGNING_ALLOWED=NO
+
+          plist="$RUNNER_TEMP/upload.plist"
+          plutil -create xml1 "$plist"
+          plutil -insert method -string app-store-connect "$plist"
+          plutil -insert destination -string upload "$plist"
+          plutil -insert signingStyle -string automatic "$plist"
+          plutil -insert teamID -string "$TEAM_ID" "$plist"
+          plutil -insert manageAppVersionAndBuildNumber -bool NO "$plist"
+
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Candy.xcarchive" \
+            -exportOptionsPlist "$plist" -exportPath "$RUNNER_TEMP/upload" "${auth[@]}"
+          echo "Uploaded build $GITHUB_RUN_NUMBER to App Store Connect. It appears in TestFlight after Apple processes it."

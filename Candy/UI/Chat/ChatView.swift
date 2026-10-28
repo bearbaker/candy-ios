@@ -40,7 +40,21 @@ struct ChatView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(model: model)
+            VStack(spacing: 0) {
+                if model.offline {
+                    OfflineBanner(
+                        title: "Lost connection to your PC",
+                        subtitle: "Your draft is kept. Retrying…",
+                        onRetry: { model.refresh() }
+                    )
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                Composer(model: model)
+            }
+            .background(Palette.background)
+            .animation(.easeInOut(duration: 0.25), value: model.offline)
         }
         .background(Palette.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)

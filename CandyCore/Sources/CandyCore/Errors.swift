@@ -30,6 +30,31 @@ enum Errors {
         return text.nonBlank ?? "Something went wrong."
     }
 
+    /// True when the PC simply can't be reached (off, asleep, OpenCode not running,
+    /// no network). Those get the "Can't reach your PC" screen instead of a red error.
+    /// Wrong passwords (401/403) and server errors (5xx) are not offline.
+    static func isOffline(_ error: Error) -> Bool {
+        var current: NSError? = error as NSError
+        var depth = 0
+        while let ns = current, depth < 8 {
+            if ns.domain == NSURLErrorDomain, offlineURLCodes.contains(ns.code) { return true }
+            if ns.domain == NSPOSIXErrorDomain, offlinePOSIXCodes.contains(Int32(ns.code)) { return true }
+            current = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return false
+    }
+
+    private static let offlineURLCodes: Set<Int> = Set(([
+        .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .timedOut,
+        .networkConnectionLost, .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff,
+    ] as [URLError.Code]).map(\.rawValue))
+
+    private static let offlinePOSIXCodes: Set<Int32> = Set(([
+        .ECONNREFUSED, .ECONNRESET, .ECONNABORTED, .EHOSTUNREACH, .EHOSTDOWN,
+        .ENETUNREACH, .ENETDOWN, .ETIMEDOUT, .ENOTCONN, .EPIPE,
+    ] as [POSIXErrorCode]).map(\.rawValue))
+
     static func httpMessage(_ code: Int) -> String {
         switch code {
         case 401, 403: return "Not authorized. Pair again or check the password."

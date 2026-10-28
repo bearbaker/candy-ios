@@ -12,10 +12,12 @@ final class SetupModel {
 
     private let repository: OpenCodeRepository
     private let settings: SettingsStore
+    private let onConnected: () -> Void
 
-    init(repository: OpenCodeRepository, settings: SettingsStore) {
+    init(repository: OpenCodeRepository, settings: SettingsStore, onConnected: @escaping () -> Void) {
         self.repository = repository
         self.settings = settings
+        self.onConnected = onConnected
         serverUrl = settings.serverUrl == DemoData.url ? "" : settings.serverUrl
         token = settings.token
     }
@@ -29,7 +31,10 @@ final class SetupModel {
     }
 
     /// Opens the app with sample data, no computer needed (also what app reviewers use).
-    func startDemo() { repository.startDemo() }
+    func startDemo() {
+        repository.startDemo()
+        onConnected()
+    }
 
     func connect() {
         guard !busy else { return }
@@ -69,6 +74,7 @@ final class SetupModel {
                 token = secret
                 settings.setToken(secret)
                 settings.setServerUrl(base) // switches the app to the session list
+                onConnected()
             } catch {
                 self.error = Errors.friendly(error)
             }
@@ -92,6 +98,12 @@ struct SetupView: View {
             .navigationTitle("Connect")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if app.pairing {
+                    // Opened from "Pair again": the old connection still works, so allow going back.
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") { app.pairing = false }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Try demo") { model?.startDemo() }.disabled(model?.busy ?? true)
                 }
@@ -99,7 +111,8 @@ struct SetupView: View {
         }
         .onAppear {
             if model == nil {
-                let m = SetupModel(repository: app.repository, settings: app.settings)
+                let app = self.app
+                let m = SetupModel(repository: app.repository, settings: app.settings, onConnected: { app.pairing = false })
                 manualEntry = m.serverUrl.nonBlank != nil
                 model = m
             }

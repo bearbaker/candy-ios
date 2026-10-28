@@ -8,6 +8,8 @@ final class AppContainer {
     let settings: SettingsStore
     let repository: OpenCodeRepository
     let voice: VoiceInput
+    /// "Pair again" from the offline screen: shows the connect screen in place of home.
+    var pairing = false
 
     init() {
         let settings = SettingsStore()

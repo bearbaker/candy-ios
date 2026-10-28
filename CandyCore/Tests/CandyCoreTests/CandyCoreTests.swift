@@ -240,3 +240,65 @@ final class DemoTests: XCTestCase {
         XCTAssertEqual(demo.sessions(search: nil).first?.id, "demo-dark")
     }
 }
+
+final class OfflineTests: XCTestCase {
+    func testUnreachableErrorsCountAsOffline() {
+        XCTAssertTrue(Errors.isOffline(URLError(.cannotConnectToHost)))
+        XCTAssertTrue(Errors.isOffline(URLError(.timedOut)))
+        XCTAssertTrue(Errors.isOffline(URLError(.cannotFindHost)))
+        XCTAssertTrue(Errors.isOffline(NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.ECONNREFUSED.rawValue))))
+    }
+
+    func testWrappedErrorsAreFound() {
+        let inner = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.EHOSTUNREACH.rawValue))
+        let outer = NSError(domain: "Wrapper", code: 1, userInfo: [NSUnderlyingErrorKey: inner])
+        XCTAssertTrue(Errors.isOffline(outer))
+    }
+
+    func testAuthServerAndOtherErrorsAreNotOffline() {
+        XCTAssertFalse(Errors.isOffline(HTTPStatusError(code: 401)))
+        XCTAssertFalse(Errors.isOffline(HTTPStatusError(code: 403)))
+        XCTAssertFalse(Errors.isOffline(HTTPStatusError(code: 502)))
+        XCTAssertFalse(Errors.isOffline(CandyError("x")))
+        XCTAssertFalse(Errors.isOffline(URLError(.badURL)))
+        XCTAssertFalse(Errors.isOffline(CancellationError()))
+    }
+}
+
+final class SVGPathTests: XCTestCase {
+    typealias P = SVGPath.Point
+
+    func testRelativeQuadAndLine() {
+        XCTAssertEqual(SVGPath.parse("M87 60l20 10q5 12-3 24L83 76Z"), [
+            .move(P(x: 87, y: 60)), .line(P(x: 107, y: 70)),
+            .quad(control: P(x: 112, y: 82), to: P(x: 104, y: 94)),
+            .line(P(x: 83, y: 76)), .close,
+        ])
+    }
+
+    func testSmoothQuadReflectsControl() {
+        XCTAssertEqual(SVGPath.parse("M51 72q4.5-4 9 0t9 0"), [
+            .move(P(x: 51, y: 72)),
+            .quad(control: P(x: 55.5, y: 68), to: P(x: 60, y: 72)),
+            .quad(control: P(x: 64.5, y: 76), to: P(x: 69, y: 72)),
+        ])
+    }
+
+    func testCompactNumbers() {
+        let s = SVGPath.parse("M17.4 12.6l3.2 1.6q.7 2.6-.8 4.8l-3.4-3.8Z")
+        XCTAssertEqual(s.count, 5)
+        guard case .quad(let control, let to) = s[2] else { return XCTFail("expected a quad") }
+        XCTAssertEqual(control.x, 21.3, accuracy: 1e-9)
+        XCTAssertEqual(control.y, 16.8, accuracy: 1e-9)
+        XCTAssertEqual(to.x, 19.8, accuracy: 1e-9)
+        XCTAssertEqual(to.y, 19, accuracy: 1e-9)
+        guard case .line(let end) = s[3] else { return XCTFail("expected a line") }
+        XCTAssertEqual(end.x, 16.4, accuracy: 1e-9)
+        XCTAssertEqual(end.y, 15.2, accuracy: 1e-9)
+    }
+
+    func testSeveralSubpaths() {
+        let s = SVGPath.parse("M47 53l7 7M54 53l-7 7")
+        XCTAssertEqual(s, [.move(P(x: 47, y: 53)), .line(P(x: 54, y: 60)), .move(P(x: 54, y: 53)), .line(P(x: 47, y: 60))])
+    }
+}

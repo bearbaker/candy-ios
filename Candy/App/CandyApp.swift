@@ -26,9 +26,11 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if app.settings.isConfigured {
+            if app.settings.isConfigured && !app.pairing {
                 NavigationStack(path: $path) {
-                    SessionsView(openChat: { path.append(.chat($0)) }, openSettings: { path.append(.settings) })
+                    SessionsView(openChat: { path.append(.chat($0)) },
+                                 openSettings: { path.append(.settings) },
+                                 pairAgain: { app.pairing = true })
                         .navigationDestination(for: Route.self) { route in
                             switch route {
                             case .chat(let id): ChatView(sessionId: id, app: app)
@@ -43,7 +45,7 @@ struct RootView: View {
                     .onAppear { path = [] }
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: app.settings.isConfigured)
+        .animation(.easeInOut(duration: 0.25), value: app.settings.isConfigured && !app.pairing)
         .background(Palette.background.ignoresSafeArea())
     }
 }

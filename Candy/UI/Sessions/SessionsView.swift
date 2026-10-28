@@ -31,6 +31,10 @@ final class SessionsModel {
     private(set) var project: Project?
     var picker: ProjectPicker?
     private(set) var query = ""
+    /// The PC can't be reached: shows the fainted candy instead of a red error.
+    private(set) var offline = false
+    /// Seconds until the next automatic retry while offline.
+    private(set) var retryIn: Int?
 
     func setQuery(_ value: String) {
         guard value != query else { return }
@@ -43,6 +47,10 @@ final class SessionsModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var pendingOnCreated: ((String) -> Void)?
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var retryAttempt = 0
+    /// Waits before each automatic retry while offline; the last one repeats.
+    private static let retrySeconds = [5, 10, 20, 30]
 
     init(repository: OpenCodeRepository) {
         self.repository = repository
@@ -57,8 +65,51 @@ final class SessionsModel {
     }
 
     func refresh() {
+        retryTask?.cancel()
+        retryTask = nil
+        retryIn = nil
         requestLoad(debounce: false)
         loadProjects()
+    }
+
+    /// Shows a failure: the offline state for an unreachable PC, a short message otherwise.
+    private func fail(_ error: Error) {
+        if Errors.isOffline(error) {
+            offline = true
+            self.error = nil
+            scheduleRetry()
+        } else {
+            self.error = Errors.friendly(error)
+        }
+    }
+
+    /// Retries on its own while offline: after 5, 10, 20, then every 30 seconds.
+    private func scheduleRetry() {
+        guard retryTask == nil else { return }
+        let wait = Self.retrySeconds[min(retryAttempt, Self.retrySeconds.count - 1)]
+        retryAttempt += 1
+        retryTask = Task { [weak self] in
+            for left in stride(from: wait, through: 1, by: -1) {
+                self?.retryIn = left
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+            }
+            guard let self else { return }
+            self.retryTask = nil
+            self.refresh()
+        }
+    }
+
+    private func backOnline() {
+        retryTask?.cancel()
+        retryTask = nil
+        retryAttempt = 0
+        retryIn = nil
+        offline = false
+    }
+
+    deinit {
+        retryTask?.cancel()
     }
 
     func create(_ onCreated: @escaping (String) -> Void) {
@@ -102,7 +153,7 @@ final class SessionsModel {
                 try await repository.deleteSession(id)
                 sessions.removeAll { $0.id == id }
             } catch {
-                self.error = Errors.friendly(error)
+                fail(error)
             }
         }
     }
@@ -119,7 +170,7 @@ final class SessionsModel {
                 try await repository.moveSession(session.id, directory: project.directory)
                 refresh()
             } catch {
-                self.error = Errors.friendly(error)
+                fail(error)
             }
         }
     }
@@ -155,7 +206,7 @@ final class SessionsModel {
                 onCreated(session.id)
             } catch {
                 creating = false
-                self.error = Errors.friendly(error)
+                fail(error)
             }
         }
     }
@@ -173,6 +224,7 @@ final class SessionsModel {
             do {
                 let result = try await repository.sessions(search: query)
                 guard current == generation else { return }
+                backOnline()
                 sessions = result
                 loading = false
                 if projects.isEmpty { projects = Mappers.projectsFromSessions(result) }
@@ -180,7 +232,7 @@ final class SessionsModel {
             } catch {
                 guard current == generation, !(error is CancellationError) else { return }
                 loading = false
-                self.error = Errors.friendly(error)
+                fail(error)
             }
         }
     }
@@ -189,6 +241,7 @@ final class SessionsModel {
 struct SessionsView: View {
     let openChat: (String) -> Void
     let openSettings: () -> Void
+    let pairAgain: () -> Void
 
     @Environment(AppContainer.self) private var app
     @State private var model: SessionsModel?
@@ -208,50 +261,16 @@ struct SessionsView: View {
     @ViewBuilder
     private func content(_ model: SessionsModel) -> some View {
         @Bindable var model = model
-        List {
-            Section {
-                projectChip(model)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-            }
-            if let error = model.error {
-                ErrorBanner(message: error)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
-            if model.loading && model.sessions.isEmpty {
-                SkeletonList().listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets())
-            } else if model.sessions.isEmpty {
-                EmptyState(
-                    title: model.query.isEmpty ? "No sessions yet" : "No matches",
-                    subtitle: model.query.isEmpty ? "Tap New chat to ask Candy to build something on your computer." : "Try a different search.",
-                    systemImage: model.query.isEmpty ? "bubble.left.and.text.bubble.right" : "magnifyingglass"
-                )
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+        Group {
+            if model.offline && model.sessions.isEmpty {
+                OfflineState(retryIn: model.retryIn, retrying: model.loading,
+                             onRetry: { model.refresh() }, onPairAgain: pairAgain)
             } else {
-                ForEach(model.sessions) { session in
-                    Button { openChat(session.id) } label: { SessionRow(session: session) }
-                        .listRowBackground(Palette.background)
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) { pendingDelete = session } label: { Label("Delete", systemImage: "trash") }
-                            Button { model.openPicker(.move(session)) } label: { Label("Move", systemImage: "folder") }
-                                .tint(Candy.grape)
-                        }
-                        .contextMenu {
-                            Button { model.openPicker(.move(session)) } label: { Label("Move to project…", systemImage: "folder") }
-                            Button(role: .destructive) { pendingDelete = session } label: { Label("Delete", systemImage: "trash") }
-                        }
-                }
+                sessionList(model)
             }
-            Color.clear.frame(height: 72).listRowBackground(Color.clear).listRowSeparator(.hidden)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+        .animation(.easeInOut(duration: 0.25), value: model.offline && model.sessions.isEmpty)
         .searchable(text: Binding(get: { model.query }, set: { model.setQuery($0) }), prompt: "Search sessions")
-        .refreshable { model.refresh() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -272,22 +291,24 @@ struct SessionsView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            Button {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                model.create(openChat)
-            } label: {
-                HStack(spacing: 8) {
-                    if model.creating { ProgressView().tint(Candy.plum) } else { Image(systemName: "plus") }
-                    Text(model.creating ? "Creating…" : "New chat")
+            if !(model.offline && model.sessions.isEmpty) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    model.create(openChat)
+                } label: {
+                    HStack(spacing: 8) {
+                        if model.creating { ProgressView().tint(Candy.plum) } else { Image(systemName: "plus") }
+                        Text(model.creating ? "Creating…" : "New chat")
+                    }
+                    .font(CandyFont.label)
+                    .foregroundStyle(Candy.plum)
+                    .padding(.horizontal, 20).frame(height: 54)
+                    .background(Candy.lemon, in: Capsule())
+                    .shadow(color: Candy.plum.opacity(0.2), radius: 10, y: 4)
                 }
-                .font(CandyFont.label)
-                .foregroundStyle(Candy.plum)
-                .padding(.horizontal, 20).frame(height: 54)
-                .background(Candy.lemon, in: Capsule())
-                .shadow(color: Candy.plum.opacity(0.2), radius: 10, y: 4)
+                .disabled(model.creating)
+                .padding(20)
             }
-            .disabled(model.creating)
-            .padding(20)
         }
         .sheet(item: $model.picker, onDismiss: { model.dismissPicker() }) { reason in
             ProjectPickerSheet(model: model, reason: reason)
@@ -300,6 +321,65 @@ struct SessionsView: View {
         } message: { session in
             Text("“\(session.title)” will be removed from OpenCode. This can't be undone.")
         }
+    }
+
+    private func sessionList(_ model: SessionsModel) -> some View {
+        List {
+            Section {
+                projectChip(model)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            }
+            if model.offline {
+                OfflineBanner(
+                    title: "Your PC is offline",
+                    subtitle: model.retryIn.map { "Retrying in \($0) s…" } ?? "Retrying…",
+                    onRetry: { model.refresh() }
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                .transition(.opacity)
+            }
+            if let error = model.error {
+                ErrorBanner(message: error)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            if model.loading && model.sessions.isEmpty {
+                SkeletonList().listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets())
+            } else if model.sessions.isEmpty {
+                EmptyState(
+                    title: model.query.isEmpty ? "No sessions yet" : "No matches",
+                    subtitle: model.query.isEmpty ? "Tap New chat to ask Candy to build something on your computer." : "Try a different search.",
+                    systemImage: model.query.isEmpty ? "bubble.left.and.text.bubble.right" : "magnifyingglass"
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            } else {
+                ForEach(model.sessions) { session in
+                    Button { openChat(session.id) } label: { SessionRow(session: session) }
+                        // Faded while offline: the list is what we last saw, not live.
+                        .opacity(model.offline ? 0.55 : 1)
+                        .listRowBackground(Palette.background)
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) { pendingDelete = session } label: { Label("Delete", systemImage: "trash") }
+                            Button { model.openPicker(.move(session)) } label: { Label("Move", systemImage: "folder") }
+                                .tint(Candy.grape)
+                        }
+                        .contextMenu {
+                            Button { model.openPicker(.move(session)) } label: { Label("Move to project…", systemImage: "folder") }
+                            Button(role: .destructive) { pendingDelete = session } label: { Label("Delete", systemImage: "trash") }
+                        }
+                }
+            }
+            Color.clear.frame(height: 72).listRowBackground(Color.clear).listRowSeparator(.hidden)
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .refreshable { model.refresh() }
     }
 
     private func projectChip(_ model: SessionsModel) -> some View {

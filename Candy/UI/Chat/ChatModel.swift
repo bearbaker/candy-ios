@@ -12,6 +12,8 @@ final class ChatModel {
     private(set) var working = false
     var error: String?
     var sendError: String?
+    /// The PC can't be reached: the chat shows a "Lost connection" card and keeps retrying.
+    private(set) var offline = false
     private(set) var draft: DraftValue
     private(set) var canUndoVoice = false
     private(set) var call: CandyCall?
@@ -28,6 +30,7 @@ final class ChatModel {
     @ObservationIgnored private var undoDraft: DraftValue?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var shotCache: [String: Data] = [:]
+    @ObservationIgnored private var offlineRetry: Task<Void, Never>?
 
     init(repository: ChatDataSource, sessionId: String, voice: VoiceInput, voiceOwner: String,
          initialDraft: String, saveDraft: @escaping (String) -> Void) {
@@ -41,6 +44,7 @@ final class ChatModel {
 
     deinit {
         tasks.forEach { $0.cancel() }
+        offlineRetry?.cancel()
     }
 
     // MARK: Lifecycle
@@ -72,6 +76,8 @@ final class ChatModel {
     func stop() {
         tasks.forEach { $0.cancel() }
         tasks = []
+        offlineRetry?.cancel()
+        offlineRetry = nil
         refreshes?.finish()
         refreshes = nil
         started = false
@@ -157,8 +163,12 @@ final class ChatModel {
                 }
                 refresh()
             } catch {
-                sendError = "\(Errors.friendly(error)) Your draft is saved."
                 working = false
+                if Errors.isOffline(error) {
+                    goOffline()
+                } else {
+                    sendError = "\(Errors.friendly(error)) Your draft is saved."
+                }
             }
         }
     }
@@ -248,12 +258,37 @@ final class ChatModel {
             working = Self.isWorking(m) || sending
             loading = false
             error = nil
+            backOnline()
         } catch is CancellationError {
             return
         } catch {
             loading = false
-            self.error = Errors.friendly(error)
+            if Errors.isOffline(error) {
+                goOffline()
+            } else {
+                self.error = Errors.friendly(error)
+            }
         }
+    }
+
+    private func goOffline() {
+        error = nil
+        offline = true
+        // Keep trying every few seconds until the PC answers again.
+        guard offlineRetry == nil else { return }
+        offlineRetry = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, !Task.isCancelled, self.offline else { return }
+                self.refresh()
+            }
+        }
+    }
+
+    private func backOnline() {
+        offline = false
+        offlineRetry?.cancel()
+        offlineRetry = nil
     }
 
     static func isWorking(_ messages: [ChatMessage]) -> Bool {

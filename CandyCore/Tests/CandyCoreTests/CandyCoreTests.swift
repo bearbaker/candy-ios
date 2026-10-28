@@ -246,6 +246,8 @@ final class OfflineTests: XCTestCase {
         XCTAssertTrue(Errors.isOffline(URLError(.cannotConnectToHost)))
         XCTAssertTrue(Errors.isOffline(URLError(.timedOut)))
         XCTAssertTrue(Errors.isOffline(URLError(.cannotFindHost)))
+        XCTAssertTrue(Errors.isOffline(URLError(.secureConnectionFailed)))
+        XCTAssertFalse(Errors.isOffline(URLError(.serverCertificateUntrusted)))
         XCTAssertTrue(Errors.isOffline(NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.ECONNREFUSED.rawValue))))
     }
 

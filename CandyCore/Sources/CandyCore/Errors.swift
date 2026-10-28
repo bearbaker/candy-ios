@@ -48,6 +48,9 @@ enum Errors {
     private static let offlineURLCodes: Set<Int> = Set(([
         .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .timedOut,
         .networkConnectionLost, .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff,
+        // A tunnel (opencode pair --remote, Cloudflare, ngrok) whose PC is off often fails the
+        // TLS handshake instead of refusing the connection. Bad certificates are not included.
+        .secureConnectionFailed,
     ] as [URLError.Code]).map(\.rawValue))
 
     private static let offlinePOSIXCodes: Set<Int32> = Set(([

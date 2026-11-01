@@ -81,17 +81,7 @@ struct SettingsView: View {
                 .pickerStyle(.navigationLink)
 
                 if app.voice.mode.sarvam {
-                    HStack {
-                        Group {
-                            if revealKey { TextField("Sarvam API key", text: $keyDraft) }
-                            else { SecureField("Sarvam API key", text: $keyDraft) }
-                        }
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        Button(revealKey ? "Hide" : "Show") { revealKey.toggle() }.font(CandyFont.labelSmall)
-                    }
-                    Button("Save key") { app.voice.setSarvamKey(keyDraft) }
-                        .disabled(keyDraft.trimmed() == app.voice.sarvamKey)
+                    sarvamKeyRows
                     Picker("Hindi words in", selection: Binding(get: { app.voice.sarvamScript }, set: { app.voice.setSarvamScript($0) })) {
                         Text("हिंदी").tag(SarvamTranscript.scriptMixed)
                         Text("Roman").tag(SarvamTranscript.scriptRoman)
@@ -102,6 +92,26 @@ struct SettingsView: View {
                 Text("Voice input")
             } footer: {
                 Text(voiceFooter)
+            }
+
+            Section {
+                Picker("Voice", selection: Binding(get: { app.voice.callVoice }, set: { app.voice.setCallVoice($0) })) {
+                    ForEach(CallVoice.allCases) { voice in
+                        VStack(alignment: .leading) {
+                            Text(voice.label)
+                            Text(voice.hint).font(CandyFont.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
+                        }
+                        .tag(voice)
+                    }
+                }
+                .pickerStyle(.navigationLink)
+                if app.voice.callVoice.sarvam && !app.voice.mode.sarvam {
+                    sarvamKeyRows
+                }
+            } header: {
+                Text("Call Candy")
+            } footer: {
+                Text(callFooter)
             }
 
             Section {
@@ -134,6 +144,28 @@ struct SettingsView: View {
         } message: {
             Text("You'll need to pair again to reconnect this phone.")
         }
+    }
+
+    @ViewBuilder private var sarvamKeyRows: some View {
+        HStack {
+            Group {
+                if revealKey { TextField("Sarvam API key", text: $keyDraft) }
+                else { SecureField("Sarvam API key", text: $keyDraft) }
+            }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            Button(revealKey ? "Hide" : "Show") { revealKey.toggle() }.font(CandyFont.labelSmall)
+        }
+        Button("Save key") { app.voice.setSarvamKey(keyDraft) }
+            .disabled(keyDraft.trimmed() == app.voice.sarvamKey)
+    }
+
+    private var callFooter: String {
+        guard app.voice.callVoice.sarvam else { return "Replies are read with Apple's built-in voice." }
+        if app.voice.sarvamKey.isEmpty {
+            return "Needs your Sarvam API key (dashboard.sarvam.ai). Until then, Apple's voice is used."
+        }
+        return "Streams Sarvam's Bulbul voice, about ₹1 per 1,000 characters read aloud. Falls back to Apple's voice if Sarvam fails."
     }
 
     private var voiceFooter: String {

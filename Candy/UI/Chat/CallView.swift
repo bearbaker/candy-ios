@@ -35,7 +35,7 @@ struct CallView: View {
                 if !call.said.isEmpty {
                     Text(call.said).font(CandyFont.titleSmall).foregroundStyle(.white).lineLimit(5)
                 }
-                if let note = call.note {
+                if let note = call.note ?? call.audio.issue {
                     Text(note).font(CandyFont.bodySmall).foregroundStyle(Candy.pink)
                 }
             }

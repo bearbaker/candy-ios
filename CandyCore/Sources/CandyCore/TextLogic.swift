@@ -12,9 +12,13 @@ private extension String {
 enum CallScript {
     private static let marker = "[Candy call] "
     private static let noteStart = "\n\n(I'm on a voice call"
-    private static let note = noteStart + " and can't see the screen. Start your reply with one line " +
-        "\"SAY: ...\": one or two short sentences I can listen to, no code and no file paths. " +
-        "Then continue normally.)"
+    private static func note(devanagari: Bool) -> String {
+        noteStart + " and can't see the screen. Begin your reply with one line \"SAY: ...\": one short sentence " +
+            "on what you'll do, or the answer if it's a quick question. If you then do any work, finish with a last line " +
+            "\"SAY: ...\": one or two short sentences on the result. No code or file paths in SAY lines." +
+            (devanagari ? " In SAY lines write Hindi words in Devanagari and English words in English letters." : "") +
+            " Otherwise reply normally.)"
+    }
 
     private static let say = try! NSRegularExpression(pattern: #"(?im)^\s*[*_]*SAY[*_]*\s*:\s*[*_]*\s*(.+?)\s*$"#)
     private static let codeBlock = try! NSRegularExpression(pattern: #"```[\s\S]*?(```|$)"#)
@@ -24,7 +28,9 @@ enum CallScript {
     private static let sentenceBreak = try! NSRegularExpression(pattern: #"(?<=[.!?])\s+"#)
     private static let maxSpoken = 280
 
-    static func prompt(_ heard: String) -> String { marker + heard.trimmed() + note }
+    static func prompt(_ heard: String, devanagari: Bool = false) -> String {
+        marker + heard.trimmed() + note(devanagari: devanagari)
+    }
 
     /// What the user said, if `userText` is a call turn; nil for normal messages.
     static func heardText(_ userText: String) -> String? {
@@ -32,14 +38,39 @@ enum CallScript {
         return String(userText.dropFirst(marker.count)).substring(before: noteStart).trimmed()
     }
 
+    /// Every SAY line in a reply, cleaned for speaking.
+    static func sayLines(_ reply: String) -> [String] {
+        let ns = reply as NSString
+        return say.matches(in: reply, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+            guard match.range(at: 1).location != NSNotFound else { return nil }
+            return clip(ns.substring(with: match.range(at: 1)).replacing(regex: markdown, with: "").trimmed()).nonBlank
+        }
+    }
+
+    /// The first SAY line of a reply that is still streaming, once that line is complete:
+    /// a line break follows it, or `complete` says the text has moved on (a tool started, the reply ended).
+    static func openingLine(_ reply: String, complete: Bool = false) -> String? {
+        let ns = reply as NSString
+        guard let match = say.firstMatch(in: reply, range: NSRange(location: 0, length: ns.length)),
+              match.range(at: 1).location != NSNotFound else { return nil }
+        let lineEnd = match.range(at: 1).location + match.range(at: 1).length
+        let lineDone = complete || ns.substring(from: lineEnd).contains("\n")
+        guard lineDone else { return nil }
+        return clip(ns.substring(with: match.range(at: 1)).replacing(regex: markdown, with: "").trimmed()).nonBlank
+    }
+
+    /// What to say when the agent finishes. `opened` is the opening line already spoken, if any:
+    /// then only a different, final SAY line is read (nil means nothing more to say).
+    static func closingLine(_ reply: String, opened: String?) -> String? {
+        let lines = sayLines(reply)
+        guard let opened else { return lines.last ?? spoken(reply) }
+        guard lines.count > 1, let last = lines.last, last != opened else { return nil }
+        return last
+    }
+
     /// The short line to read aloud: the reply's SAY line, or its first sentences without code.
     static func spoken(_ reply: String) -> String {
-        let ns = reply as NSString
-        if let match = say.firstMatch(in: reply, range: NSRange(location: 0, length: ns.length)),
-           match.range(at: 1).location != NSNotFound {
-            let line = ns.substring(with: match.range(at: 1))
-            return clip(line.replacing(regex: markdown, with: "").trimmed())
-        }
+        if let first = sayLines(reply).first { return first }
         let stripped = reply
             .replacing(regex: codeBlock, with: " ")
             .replacing(regex: inlineCode, with: " ")

@@ -31,6 +31,9 @@ final class VoiceInput {
     private(set) var level: Float = 0
     private(set) var seconds = 0
     private(set) var results: [String: VoiceResult] = [:]
+    /// The voice "Call Candy" reads replies with. Unset means Hinglish with a Sarvam key, Apple's voice without.
+    private(set) var savedCallVoice: String?
+    var callVoice: CallVoice { CallVoice.resolve(saved: savedCallVoice, hasKey: !sarvamKey.isEmpty) }
 
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -43,6 +46,12 @@ final class VoiceInput {
         mode = VoiceMode(rawValue: UserDefaults.standard.string(forKey: "voice_mode") ?? "") ?? .appleEnglishIndia
         sarvamKey = Keychain.read("sarvam_key") ?? ""
         sarvamScript = UserDefaults.standard.string(forKey: "sarvam_script") ?? SarvamTranscript.scriptMixed
+        savedCallVoice = UserDefaults.standard.string(forKey: "call_voice")
+    }
+
+    func setCallVoice(_ value: CallVoice) {
+        defaults.set(value.rawValue, forKey: "call_voice")
+        savedCallVoice = value.rawValue
     }
 
     /// Apple's server recognizer stops after about a minute, so takes are capped a little below that.
@@ -181,14 +190,21 @@ enum AudioSessionConfig {
 
 /// Speaker/headset routing and text-to-speech for "Call Candy".
 /// Works with Bluetooth headsets and watches that take calls (hands-free profile).
+/// Lines are read by Sarvam (streamed) when a Sarvam voice is chosen, with Apple's voice as the fallback.
 @MainActor
 @Observable
 final class CallAudio {
     private(set) var routeLabel = ""
     private(set) var bluetooth = false
+    /// Set when the Sarvam voice failed and Apple's voice took over.
+    private(set) var issue: String?
 
     @ObservationIgnored private let synth = AVSpeechSynthesizer()
     @ObservationIgnored private let delegate = SpeechDelegate()
+    @ObservationIgnored private let player = PCMPlayer()
+    @ObservationIgnored private var sarvam: SarvamSpeaker?
+    @ObservationIgnored private var sarvamFailures = 0
+    @ObservationIgnored private var appleLanguage = "en-IN"
     @ObservationIgnored private var current: AVSpeechUtterance?
     @ObservationIgnored private var continuation: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var observer: NSObjectProtocol?
@@ -201,7 +217,7 @@ final class CallAudio {
         }
     }
 
-    func begin() {
+    func begin(voice: CallVoice, sarvamKey: String) {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .defaultToSpeaker])
         try? session.setActive(true)
@@ -212,10 +228,22 @@ final class CallAudio {
         }
         refreshRoute()
         UIApplication.shared.isIdleTimerDisabled = true
+
+        appleLanguage = voice == .sarvamHindi ? "hi-IN" : "en-IN"
+        player.start()
+        if voice.sarvam && !sarvamKey.trimmed().isEmpty {
+            // Open the voice connection now, so the first line doesn't wait for it.
+            let speaker = SarvamSpeaker(apiKey: sarvamKey, voice: voice, player: player)
+            speaker.connect()
+            sarvam = speaker
+        }
     }
 
     func end() {
         stopSpeaking()
+        sarvam?.close()
+        sarvam = nil
+        player.shutdown()
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         let session = AVAudioSession.sharedInstance()
@@ -254,10 +282,40 @@ final class CallAudio {
         }
     }
 
+    /// A short tone that says "your turn".
+    func chime() async {
+        player.start()
+        player.enqueue(samples: AudioChunk.listeningTone(), sampleRate: SarvamTTS.sampleRate)
+        await player.waitUntilIdle(timeout: 0.6)
+    }
+
     func speak(_ text: String) async {
         stopSpeaking()
+        if let sarvam {
+            do {
+                try await sarvam.speak(text)
+                sarvamFailures = 0
+                issue = nil
+                return
+            } catch is CancellationError {
+                return
+            } catch {
+                sarvamFailures += 1
+                issue = Errors.friendly(error) + " Using Apple's voice."
+                // Two failures in a row: stay with Apple's voice for the rest of the call.
+                if sarvamFailures >= 2 {
+                    sarvam.close()
+                    self.sarvam = nil
+                }
+                if Task.isCancelled { return }
+            }
+        }
+        await speakWithApple(text)
+    }
+
+    private func speakWithApple(_ text: String) async {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "en-IN") ?? AVSpeechSynthesisVoice(language: "en-US")
+        utterance.voice = AVSpeechSynthesisVoice(language: appleLanguage) ?? AVSpeechSynthesisVoice(language: "en-US")
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         current = utterance
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
@@ -267,6 +325,7 @@ final class CallAudio {
     }
 
     func stopSpeaking() {
+        sarvam?.stop()
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         current = nil
         continuation?.resume()

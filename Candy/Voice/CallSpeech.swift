@@ -1,0 +1,330 @@
+import AVFoundation
+import Foundation
+
+/// Plays mono audio as it arrives: Sarvam's streamed speech and the "your turn" tone.
+/// Thread-safe; buffers can be queued from network callbacks.
+final class PCMPlayer: @unchecked Sendable {
+    private let engine = AVAudioEngine()
+    private let node = AVAudioPlayerNode()
+    let format: AVAudioFormat
+    private let lock = NSLock()
+    private var pending = 0
+    private var generation = 0
+    private var carry: UInt8?
+    private var converters: [String: AVAudioConverter] = [:]
+
+    init(sampleRate: Int = SarvamTTS.sampleRate) {
+        format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(sampleRate), channels: 1, interleaved: false)!
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+    }
+
+    /// Starts the engine (again, after a route change stopped it).
+    func start() {
+        lock.withLock {
+            if !engine.isRunning {
+                engine.prepare()
+                try? engine.start()
+            }
+            if engine.isRunning && !node.isPlaying { node.play() }
+        }
+    }
+
+    /// Nothing is left to play.
+    var isIdle: Bool { lock.withLock { pending == 0 || !engine.isRunning } }
+
+    /// 16-bit little-endian PCM, possibly split mid-sample across chunks.
+    func enqueue(pcm16 data: Data, sampleRate: Int) {
+        var bytes = data
+        lock.withLock {
+            if let carry { bytes = Data([carry]) + bytes; self.carry = nil }
+            if bytes.count % 2 == 1 { carry = bytes.last; bytes = bytes.dropLast() }
+        }
+        enqueue(samples: AudioChunk.floats(pcm16: bytes), sampleRate: sampleRate)
+    }
+
+    func enqueue(samples: [Float], sampleRate: Int) {
+        guard !samples.isEmpty else { return }
+        let input = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(sampleRate), channels: 1, interleaved: false)!
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: AVAudioFrameCount(samples.count)),
+              let channel = buffer.floatChannelData?[0] else { return }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { source in
+            for i in 0..<samples.count { channel[i] = source[i] }
+        }
+        schedule(buffer)
+    }
+
+    /// Compressed audio (the MP3 fallback): decoded through a temporary file.
+    func enqueue(encoded data: Data, fileExtension: String) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("candy-say-\(UUID().uuidString).\(fileExtension)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard (try? data.write(to: url)) != nil,
+              let file = try? AVAudioFile(forReading: url),
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+              (try? file.read(into: buffer)) != nil else { return }
+        schedule(buffer)
+    }
+
+    /// Drops everything queued or playing.
+    func stop() {
+        lock.withLock {
+            generation += 1
+            pending = 0
+            carry = nil
+        }
+        node.stop()
+    }
+
+    func shutdown() {
+        stop()
+        engine.stop()
+    }
+
+    func waitUntilIdle(timeout: TimeInterval) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !isIdle && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
+    }
+
+    private func schedule(_ buffer: AVAudioPCMBuffer) {
+        guard let ready = convert(buffer), ready.frameLength > 0 else { return }
+        start()
+        let current: Int = lock.withLock { pending += 1; return generation }
+        node.scheduleBuffer(ready, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            guard let self else { return }
+            self.lock.withLock { if self.generation == current && self.pending > 0 { self.pending -= 1 } }
+        }
+    }
+
+    private func convert(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        let source = buffer.format
+        if source.sampleRate == format.sampleRate && source.channelCount == 1 && source.commonFormat == .pcmFormatFloat32
+            && !source.isInterleaved {
+            return buffer
+        }
+        let key = "\(source.sampleRate)-\(source.channelCount)-\(source.commonFormat.rawValue)-\(source.isInterleaved)"
+        let converter: AVAudioConverter? = lock.withLock {
+            if let existing = converters[key] { return existing }
+            let made = AVAudioConverter(from: source, to: format)
+            converters[key] = made
+            return made
+        }
+        guard let converter else { return nil }
+        let ratio = format.sampleRate / source.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 64)
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+        var supplied = false
+        var error: NSError?
+        _ = converter.convert(to: out, error: &error) { _, status in
+            if supplied { status.pointee = .noDataNow; return nil }
+            supplied = true
+            status.pointee = .haveData
+            return buffer
+        }
+        return error == nil ? out : nil
+    }
+}
+
+/// Reads lines aloud with Sarvam Bulbul v4 Flash over one WebSocket kept open for the whole call,
+/// so a line starts playing as soon as its first audio arrives.
+final class SarvamSpeaker: @unchecked Sendable {
+    private let apiKey: String
+    private let voice: CallVoice
+    private let player: PCMPlayer
+    private let lock = NSLock()
+    private var socket: URLSessionWebSocketTask?
+    private var codec = SarvamTTS.preferredCodec
+    private var keepAlive: Task<Void, Never>?
+    private var closed = false
+
+    // The line being spoken.
+    private var line = 0
+    private var speaking = false
+    private var gotAudio = false
+    private var lastAudio = Date.distantPast
+    private var finished = false
+    private var failure: String?
+    private var serverRejected = false
+    private var streamRate = SarvamTTS.sampleRate
+
+    init(apiKey: String, voice: CallVoice, player: PCMPlayer) {
+        self.apiKey = apiKey.trimmed()
+        self.voice = voice
+        self.player = player
+    }
+
+    /// Opens the socket ahead of time and keeps it alive with pings (Sarvam closes idle sockets after a minute).
+    func connect() {
+        lock.withLock {
+            closed = false
+            if socket == nil { openLocked() }
+        }
+        guard keepAlive == nil else { return }
+        keepAlive = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                let socket = self.lock.withLock { self.speaking ? nil : self.socket }
+                socket?.send(.string(SarvamTTS.ping)) { _ in }
+            }
+        }
+    }
+
+    func close() {
+        keepAlive?.cancel()
+        keepAlive = nil
+        lock.withLock {
+            closed = true
+            line += 1
+            socket?.cancel(with: .normalClosure, reason: nil)
+            socket = nil
+        }
+        player.stop()
+    }
+
+    /// Stops the current line now. Sarvam has no cancel message, so the socket is replaced
+    /// (which drops the rest of the line) and a fresh one opens for the next line.
+    func stop() {
+        player.stop()
+        lock.withLock {
+            line += 1
+            guard speaking else { return }
+            speaking = false
+            socket?.cancel(with: .normalClosure, reason: nil)
+            socket = nil
+            if !closed { openLocked() }
+        }
+    }
+
+    /// Speaks one line and returns when it has finished playing (or was stopped).
+    /// Throws when Sarvam produced no audio, so the caller can fall back to another voice.
+    func speak(_ text: String) async throws {
+        do {
+            try await attempt(text)
+        } catch let error as SarvamRejected where lock.withLock({ codec != SarvamTTS.fallbackCodec }) {
+            // Uncompressed output may not be offered on every plan: retry once with MP3.
+            _ = error
+            lock.withLock {
+                codec = SarvamTTS.fallbackCodec
+                socket?.cancel(with: .normalClosure, reason: nil)
+                socket = nil
+            }
+            try await attempt(text)
+        }
+    }
+
+    private struct SarvamRejected: Error { let message: String }
+
+    private func attempt(_ text: String) async throws {
+        let (myLine, task): (Int, URLSessionWebSocketTask?) = lock.withLock {
+            if socket == nil && !closed { openLocked() }
+            line += 1
+            speaking = true
+            gotAudio = false
+            finished = false
+            failure = nil
+            serverRejected = false
+            streamRate = SarvamTTS.sampleRate
+            lastAudio = Date()
+            return (line, socket)
+        }
+        guard let task else { throw CancellationError() }
+        player.start()
+        task.send(.string(SarvamTTS.text(text))) { _ in }
+        task.send(.string(SarvamTTS.flush)) { _ in }
+
+        let started = Date()
+        defer { lock.withLock { if line == myLine { speaking = false } } }
+        while true {
+            try await Task.sleep(nanoseconds: 40_000_000)
+            let state = lock.withLock { (line, gotAudio, finished, failure, serverRejected, lastAudio) }
+            if state.0 != myLine { return } // stopped
+            if let failure = state.3 {
+                if !state.1 {
+                    if state.4 { throw SarvamRejected(message: failure) }
+                    throw CandyError(failure)
+                }
+                await player.waitUntilIdle(timeout: 10)
+                return
+            }
+            if !state.1 {
+                if Date().timeIntervalSince(started) > 8 { throw CandyError("Sarvam took too long to answer.") }
+                continue
+            }
+            // Done once Sarvam says the line is complete (or goes quiet) and everything queued has played.
+            let quiet = Date().timeIntervalSince(state.5) > 1.5
+            if (state.2 || quiet) && player.isIdle { return }
+            if Date().timeIntervalSince(started) > 90 { return }
+        }
+    }
+
+    // MARK: Socket
+
+    private func openLocked() {
+        var request = URLRequest(url: SarvamTTS.url)
+        request.setValue(apiKey, forHTTPHeaderField: "api-subscription-key")
+        let task = URLSession.shared.webSocketTask(with: request)
+        socket = task
+        task.resume()
+        task.send(.string(SarvamTTS.config(voice, codec: codec))) { _ in }
+        receive(task)
+    }
+
+    private func receive(_ task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure:
+                self.lock.withLock {
+                    guard self.socket === task else { return }
+                    self.socket = nil
+                    if self.speaking && self.failure == nil {
+                        let status = (task.response as? HTTPURLResponse)?.statusCode
+                        self.failure = SarvamTTS.friendlyError(status: status)
+                    }
+                }
+            case .success(let message):
+                let text: String?
+                switch message {
+                case .string(let s): text = s
+                case .data(let d): text = String(data: d, encoding: .utf8)
+                @unknown default: text = nil
+                }
+                if let text { self.handle(SarvamTTS.parse(text), from: task) }
+                if self.lock.withLock({ self.socket === task }) { self.receive(task) }
+            }
+        }
+    }
+
+    private func handle(_ message: SarvamTTS.Message, from task: URLSessionWebSocketTask) {
+        switch message {
+        case .audio(let data, let type):
+            let rate: Int? = lock.withLock {
+                guard socket === task, speaking else { return nil }
+                return streamRate
+            }
+            guard var rate else { return }
+            if let pcm = AudioChunk.pcm16(data, contentType: type) {
+                if let headerRate = pcm.sampleRate, headerRate > 0 {
+                    rate = headerRate
+                    lock.withLock { streamRate = headerRate }
+                }
+                player.enqueue(pcm16: pcm.pcm, sampleRate: rate)
+            } else {
+                player.enqueue(encoded: data, fileExtension: type.lowercased().contains("aac") ? "aac" : "mp3")
+            }
+            lock.withLock { gotAudio = true; lastAudio = Date() }
+        case .final:
+            lock.withLock { if socket === task && speaking { finished = true } }
+        case .error(let text):
+            lock.withLock {
+                guard socket === task else { return }
+                if speaking && failure == nil { failure = text; serverRejected = !gotAudio }
+            }
+        case .other:
+            break
+        }
+    }
+}

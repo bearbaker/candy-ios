@@ -307,7 +307,8 @@ final class ChatModel {
 enum CallPhase { case connecting, listening, thinking, speaking }
 
 /// A hands-free conversation with the agent: listen until you pause, send what
-/// you said, wait for the reply, read its short "SAY:" line aloud, repeat.
+/// you said, read the reply's first "SAY:" line as soon as it streams in, read the
+/// closing "SAY:" line when the agent finishes, repeat.
 /// Uses the normal dictation engine under its own voice owner, so the chat draft is never touched.
 @MainActor
 @Observable
@@ -323,9 +324,10 @@ final class CandyCall {
     @ObservationIgnored private weak var chat: ChatModel?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var doneTalking = false
+    @ObservationIgnored private var chimeNext = false
 
     private static let speechLevel: Float = 0.45
-    private static let pauseAfterSpeech: TimeInterval = 1.7
+    private static let pauseAfterSpeech: TimeInterval = 1.1
     private static let resultTimeout: TimeInterval = 20
     private static let noReply: TimeInterval = 45
 
@@ -357,33 +359,34 @@ final class CandyCall {
     }
 
     private func run() async {
-        audio.begin()
+        let speech = voice.callVoice.effective(hasKey: !voice.sarvamKey.isEmpty)
+        audio.begin(voice: speech, sarvamKey: voice.sarvamKey)
         try? await Task.sleep(nanoseconds: 900_000_000) // let a Bluetooth link settle so the greeting isn't clipped
         await say("Hi, it's Candy. What should we build?")
         while !Task.isCancelled {
             guard let heard = await listen() else { continue }
             phase = .thinking
             self.heard = heard
+            said = ""
             note = nil
             let before = Set(chat?.messages.filter { $0.role == .assistant }.map(\.id) ?? [])
             do {
-                try await chat?.sendCallTurn(CallScript.prompt(heard))
+                try await chat?.sendCallTurn(CallScript.prompt(heard, devanagari: speech.wantsDevanagari))
             } catch {
                 if Task.isCancelled { return }
                 await say("Sorry, I couldn't send that. Please try again.")
                 continue
             }
-            let reply = await awaitReply(before: before)
-            if Task.isCancelled { return }
-            await say(reply)
+            await followReply(before: before)
         }
     }
 
     private func say(_ text: String) async {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !text.isEmpty else { return }
         phase = .speaking
         said = text
         await audio.speak(text)
+        chimeNext = true
     }
 
     private func pause(_ seconds: Double) async -> Bool {
@@ -399,6 +402,10 @@ final class CandyCall {
         }
         doneTalking = false
         phase = .listening
+        if chimeNext {
+            chimeNext = false
+            await audio.chime()
+        }
         voice.start(owner: owner)
         var lastPartial = ""
         var heardSomething = false
@@ -444,31 +451,49 @@ final class CandyCall {
         return result.text.trimmed().nonBlank
     }
 
-    /// Waits for the agent to finish and returns the line to read aloud.
-    private func awaitReply(before: Set<String>) async -> String {
+    /// Reads the reply's opening SAY line as soon as it is complete, while the agent keeps working,
+    /// then the closing line once the agent finishes.
+    private func followReply(before: Set<String>) async {
         let started = Date()
+        var opened: String?
         var warnedPermission = false
+        chimeNext = true
         while !Task.isCancelled {
-            guard let chat else { return "The chat closed." }
+            guard let chat else { await say("The chat closed."); return }
+            let replies = chat.messages.filter { $0.role == .assistant && !before.contains($0.id) }
+            let text = replies.map(\.text).joined(separator: "\n\n")
+            if opened == nil {
+                // A started tool or a finished reply means the opening text is complete.
+                let moved = replies.contains { !$0.tools.isEmpty || $0.finished }
+                if let line = CallScript.openingLine(text, complete: moved) {
+                    opened = line
+                    await say(line)
+                    if !Task.isCancelled { phase = .thinking }
+                    continue
+                }
+            }
             if !chat.permissions.isEmpty {
                 if !warnedPermission {
                     warnedPermission = true
                     await say("I need your permission on the screen before I can continue.")
-                    phase = .thinking
+                    if !Task.isCancelled { phase = .thinking }
                 }
             } else if !chat.working {
                 // The server may not have started the turn yet, so an idle chat with no new reply isn't the end.
-                let reply = chat.messages.last { $0.role == .assistant && !before.contains($0.id) }
-                if let reply, reply.finished {
-                    if let error = reply.error { return "Something went wrong. " + CallScript.spoken(error) }
-                    return CallScript.spoken(reply.text)
+                if let last = replies.last, last.finished {
+                    if let error = last.error {
+                        await say("Something went wrong. " + CallScript.spoken(error))
+                    } else if let line = CallScript.closingLine(text, opened: opened) {
+                        await say(line)
+                    }
+                    return
                 }
-                if reply == nil && Date().timeIntervalSince(started) > Self.noReply {
-                    return "I didn't get a reply. Please check the chat."
+                if replies.isEmpty && Date().timeIntervalSince(started) > Self.noReply {
+                    await say("I didn't get a reply. Please check the chat.")
+                    return
                 }
             }
-            _ = await pause(0.4)
+            _ = await pause(0.25)
         }
-        return ""
     }
 }

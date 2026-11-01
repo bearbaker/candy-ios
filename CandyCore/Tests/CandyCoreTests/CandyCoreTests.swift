@@ -304,3 +304,96 @@ final class SVGPathTests: XCTestCase {
         XCTAssertEqual(s, [.move(P(x: 47, y: 53)), .line(P(x: 54, y: 60)), .move(P(x: 54, y: 53)), .line(P(x: 47, y: 60))])
     }
 }
+
+final class CallVoiceTests: XCTestCase {
+    func testPromptAsksForOpeningAndClosingLines() {
+        let plain = CallScript.prompt("fix the login")
+        XCTAssertEqual(CallScript.heardText(plain), "fix the login")
+        XCTAssertFalse(plain.contains("Devanagari"))
+        let hindi = CallScript.prompt("login theek karo", devanagari: true)
+        XCTAssertEqual(CallScript.heardText(hindi), "login theek karo")
+        XCTAssertTrue(hindi.contains("Devanagari"))
+    }
+
+    func testOpeningLineWaitsForTheLineToEnd() {
+        XCTAssertNil(CallScript.openingLine(""))
+        XCTAssertNil(CallScript.openingLine("SAY: Okay, fixing the log"))
+        XCTAssertEqual(CallScript.openingLine("SAY: Okay, fixing the login.\n"), "Okay, fixing the login.")
+        XCTAssertEqual(CallScript.openingLine("**SAY:** Okay.\n\nLooking at files"), "Okay.")
+        XCTAssertEqual(CallScript.openingLine("SAY: Okay", complete: true), "Okay")
+        XCTAssertNil(CallScript.openingLine("Let me look first", complete: true))
+    }
+
+    func testClosingLine() {
+        let reply = "SAY: Okay, fixing it.\n\nDid things.\n\nSAY: Done, the login works now."
+        XCTAssertEqual(CallScript.sayLines(reply), ["Okay, fixing it.", "Done, the login works now."])
+        XCTAssertEqual(CallScript.closingLine(reply, opened: "Okay, fixing it."), "Done, the login works now.")
+        XCTAssertEqual(CallScript.closingLine(reply, opened: nil), "Done, the login works now.")
+        XCTAssertNil(CallScript.closingLine("SAY: It's 42.", opened: "It's 42."))
+        XCTAssertNil(CallScript.closingLine("SAY: Hi.\nSAY: Hi.", opened: "Hi."))
+        XCTAssertEqual(CallScript.closingLine("No say line. Second.", opened: nil), "No say line. Second.")
+    }
+
+    func testVoiceChoice() {
+        XCTAssertEqual(CallVoice.resolve(saved: nil, hasKey: false), .apple)
+        XCTAssertEqual(CallVoice.resolve(saved: nil, hasKey: true), .sarvamHinglish)
+        XCTAssertEqual(CallVoice.resolve(saved: "sarvam-hi", hasKey: false), .sarvamHindi)
+        XCTAssertEqual(CallVoice.sarvamHindi.effective(hasKey: false), .apple)
+        XCTAssertEqual(CallVoice.sarvamHindi.effective(hasKey: true), .sarvamHindi)
+        XCTAssertTrue(CallVoice.sarvamHinglish.wantsDevanagari)
+        XCTAssertFalse(CallVoice.sarvamEnglish.wantsDevanagari)
+        XCTAssertEqual(CallVoice.sarvamEnglish.languageCode, "en-IN")
+    }
+
+    func testSarvamMessages() throws {
+        let config = try XCTUnwrap(JSON.object(SarvamTTS.config(.sarvamHinglish, codec: "wav")))
+        XCTAssertEqual(config.str("type"), "config")
+        let data = try XCTUnwrap(config.obj("data"))
+        XCTAssertEqual(data.str("speaker"), "simran_enhi_companion")
+        XCTAssertEqual(data.str("language_code"), "hi-IN")
+        XCTAssertEqual(data.str("output_audio_codec"), "wav")
+        XCTAssertEqual(data.int("speech_sample_rate"), 24_000)
+        XCTAssertNil(data["output_audio_bitrate"])
+        XCTAssertNotNil(JSON.object(SarvamTTS.config(.sarvamEnglish, codec: "mp3"))?.obj("data")?["output_audio_bitrate"])
+
+        let text = try XCTUnwrap(JSON.object(SarvamTTS.text("Say \"hi\"\nठीक है")))
+        XCTAssertEqual(text.obj("data")?.str("text"), "Say \"hi\"\nठीक है")
+
+        let audio = #"{"type":"audio","data":{"content_type":"audio/wav","audio":"AQID"}}"#
+        XCTAssertEqual(SarvamTTS.parse(audio), .audio(Data([1, 2, 3]), contentType: "audio/wav"))
+        XCTAssertEqual(SarvamTTS.parse(#"{"type":"event","data":{"event_type":"final"}}"#), .final)
+        XCTAssertEqual(SarvamTTS.parse(#"{"type":"error","data":{"message":"bad speaker"}}"#), .error("bad speaker"))
+        XCTAssertEqual(SarvamTTS.parse("nope"), .other)
+        XCTAssertEqual(SarvamTTS.friendlyError(status: 403), "Sarvam rejected the API key.")
+    }
+
+    func testWavAndPcm() throws {
+        func le32(_ v: UInt32) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 24)] }
+        var bytes: [UInt8] = Array("RIFF".utf8)
+        bytes += le32(0)
+        bytes += Array("WAVE".utf8)
+        bytes += Array("fmt ".utf8)
+        bytes += le32(16)
+        bytes += [1, 0, 1, 0]
+        bytes += le32(22_050)
+        bytes += le32(44_100)
+        bytes += [2, 0, 16, 0]
+        bytes += Array("data".utf8)
+        bytes += le32(0xFFFF_FFFF)
+        bytes += [0x00, 0x40, 0x00, 0xC0]
+        let wav = Data(bytes)
+        let parsed = try XCTUnwrap(AudioChunk.pcm16(wav, contentType: "audio/wav"))
+        XCTAssertEqual(parsed.sampleRate, 22_050)
+        XCTAssertEqual(parsed.pcm, Data([0x00, 0x40, 0x00, 0xC0]))
+        XCTAssertEqual(AudioChunk.floats(pcm16: parsed.pcm), [0.5, -0.5])
+
+        let raw = try XCTUnwrap(AudioChunk.pcm16(Data([1, 0, 2]), contentType: "audio/wav"))
+        XCTAssertNil(raw.sampleRate)
+        XCTAssertEqual(AudioChunk.floats(pcm16: raw.pcm).count, 1)
+        XCTAssertNil(AudioChunk.pcm16(Data([0xFF, 0xFB]), contentType: "audio/mpeg"))
+
+        let tone = AudioChunk.listeningTone()
+        XCTAssertEqual(tone.count, Int(24_000 * 0.07) + Int(24_000 * 0.09))
+        XCTAssertLessThanOrEqual(tone.map { abs($0) }.max() ?? 1, 0.15)
+    }
+}

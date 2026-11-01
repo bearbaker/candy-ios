@@ -64,7 +64,7 @@ struct CallView: View {
         switch call.phase {
         case .connecting: return "Connecting…"
         case .listening: return "Listening… tap when you're done"
-        case .thinking: return "Candy is working…"
+        case .thinking: return call.listeningForCommands ? "Candy is working… say “stop” to interrupt" : "Candy is working…"
         case .speaking: return "Speaking… tap to skip"
         }
     }

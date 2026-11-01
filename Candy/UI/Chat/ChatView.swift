@@ -130,7 +130,20 @@ struct ChatView: View {
         }
     }
 
-    private var itemCount: Int { model.messages.count + (model.working ? 1 : 0) }
+    private var itemCount: Int { model.messages.count + model.localShots.count + (model.working ? 1 : 0) }
+
+    /// Messages with directly taken screenshots slotted in by time.
+    private var timeline: [TimelineItem] {
+        var items = model.messages.map(TimelineItem.message)
+        for shot in model.localShots {
+            let after = items.lastIndex { item in
+                if case .message(let message) = item { return message.created <= shot.created }
+                return true
+            }
+            items.insert(.shot(shot), at: after.map { $0 + 1 } ?? 0)
+        }
+        return items
+    }
 
     @ViewBuilder
     private var messageList: some View {
@@ -143,9 +156,18 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(model.messages) { message in
-                            MessageItem(message: message, loadShot: model.screenshot, onZoom: { zoomed = ZoomedImage(image: $0) })
-                                .id(message.id)
+                        ForEach(timeline) { item in
+                            switch item {
+                            case .message(let message):
+                                MessageItem(message: message, loadShot: model.screenshot, onZoom: { zoomed = ZoomedImage(image: $0) })
+                                    .id(message.id)
+                            case .shot(let shot):
+                                LocalShotCard(shot: shot, load: model.screenshot,
+                                              onZoom: { zoomed = ZoomedImage(image: $0) },
+                                              onRetry: { model.retryShot(shot) },
+                                              onAskAgent: { model.askAgentInstead(shot) })
+                                    .id(shot.id)
+                            }
                         }
                         if model.working { WorkingIndicator().id("working") }
                         Color.clear.frame(height: 1).id("bottom")
@@ -184,6 +206,18 @@ struct ChatView: View {
                 }
                 .animation(.easeOut(duration: 0.15), value: atBottom)
             }
+        }
+    }
+}
+
+private enum TimelineItem: Identifiable {
+    case message(ChatMessage)
+    case shot(LocalShot)
+
+    var id: String {
+        switch self {
+        case .message(let message): return message.id
+        case .shot(let shot): return shot.id
         }
     }
 }

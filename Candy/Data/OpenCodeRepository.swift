@@ -137,4 +137,33 @@ final class OpenCodeRepository: ChatDataSource {
         if let directory { headers["x-opencode-directory"] = Net.formEncode(directory) }
         return try await client.data("GET", "api/fs/read/" + path, headers: headers)
     }
+
+    /// Runs one command on the PC through OpenCode's shell API (no model involved) and returns
+    /// its combined output. Older OpenCode versions without the API throw `HTTPStatusError(404)`.
+    func runShell(directory: String?, command: String, timeoutMs: Int) async throws -> String {
+        if isDemo { return try await demo.runShell(command: command) }
+        var headers: [String: String] = [:]
+        if let directory { headers["x-opencode-directory"] = Net.formEncode(directory) }
+        let body: JSONObject = ["command": command, "timeout": timeoutMs, "metadata": ["source": "candy"]]
+        let created = JSON.parse(try await client.data("POST", "api/shell", body: body, headers: headers)) as? JSONObject
+        guard let id = created?.obj("data")?.str("id") ?? created?.str("id") else {
+            throw CandyError("OpenCode didn't start the command.")
+        }
+        let path = "api/shell/" + Net.segment(id)
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000 + 10)
+        var status = "running"
+        while status == "running" && Date() < deadline {
+            try await Task.sleep(nanoseconds: 250_000_000)
+            let info = JSON.parse(try await client.data("GET", path, headers: headers)) as? JSONObject
+            status = info?.obj("data")?.str("status") ?? info?.str("status") ?? "exited"
+        }
+        let page = JSON.parse(try await client.data("GET", path + "/output",
+                                                    query: [URLQueryItem(name: "limit", value: "65536")],
+                                                    headers: headers)) as? JSONObject
+        let output = page?.obj("data")?.str("output") ?? page?.str("output") ?? ""
+        let client = self.client
+        Task { _ = try? await client.data("DELETE", path, headers: headers) }
+        if status == "running" { throw CandyError("The capture took too long.") }
+        return output
+    }
 }

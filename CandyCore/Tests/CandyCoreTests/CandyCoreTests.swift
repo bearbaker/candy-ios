@@ -397,3 +397,104 @@ final class CallVoiceTests: XCTestCase {
         XCTAssertLessThanOrEqual(tone.map { abs($0) }.max() ?? 1, 0.15)
     }
 }
+
+final class DirectShotTests: XCTestCase {
+    func testDetectOS() {
+        XCTAssertEqual(DirectShot.detect(directory: "C:\\Users\\navee\\app"), .windows)
+        XCTAssertEqual(DirectShot.detect(directory: "D:/code/app"), .windows)
+        XCTAssertEqual(DirectShot.detect(directory: "/Users/me/app"), .mac)
+        XCTAssertEqual(DirectShot.detect(directory: "/home/me/app"), .linux)
+        XCTAssertEqual(DirectShot.detect(directory: nil), .windows)
+    }
+
+    func testPathsAndUrls() {
+        XCTAssertEqual(DirectShot.newPath(.screen, os: .windows, now: 5), ".candy/shots/5-screen.jpg")
+        XCTAssertEqual(DirectShot.newPath(.app, os: .mac, now: 5), ".candy/shots/5-app.png")
+        XCTAssertEqual(DirectShot.newPath(.screen, os: .linux, now: 5), ".candy/shots/5-screen.png")
+        XCTAssertEqual(Screenshots.paths(in: "saved .candy/shots/5-screen.jpg"), [".candy/shots/5-screen.jpg"])
+        let urls = DirectShot.candidateURLs(saved: "http://localhost:5173")
+        XCTAssertEqual(urls.first, "http://localhost:5173")
+        XCTAssertEqual(urls.filter { $0 == "http://localhost:5173" }.count, 1)
+        XCTAssertEqual(DirectShot.candidateURLs(saved: "http://x'; rm -rf /").first, "http://localhost:3000")
+        XCTAssertTrue(DirectShot.isSafeURL("http://127.0.0.1:8080/app"))
+        XCTAssertFalse(DirectShot.isSafeURL("http://a b"))
+    }
+
+    func testWindowsCommandIsEncodedPowerShell() throws {
+        let command = DirectShot.command(.screen, os: .windows, path: ".candy/shots/1-screen.jpg", urls: [])
+        XCTAssertTrue(command.hasPrefix("powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand "))
+        let base64 = String(command.split(separator: " ").last ?? "")
+        let bytes = [UInt8](try XCTUnwrap(Data(base64Encoded: base64)))
+        var units: [UInt16] = []
+        var i = 0
+        while i + 1 < bytes.count { units.append(UInt16(bytes[i]) | UInt16(bytes[i + 1]) << 8); i += 2 }
+        let script = String(decoding: units, as: UTF16.self)
+        XCTAssertTrue(script.contains(#"'.candy\shots\1-screen.jpg'"#))
+        XCTAssertTrue(script.contains("CopyFromScreen"))
+        XCTAssertFalse(script.contains("\\#("))
+
+        let app = DirectShot.command(.app, os: .mac, path: ".candy/shots/2-app.png", urls: ["http://localhost:3000"])
+        XCTAssertTrue(app.contains("'http://localhost:3000'"))
+        XCTAssertTrue(app.contains("--screenshot=\"$PWD/.candy/shots/2-app.png\""))
+    }
+
+    func testParseOutcome() {
+        XCTAssertEqual(DirectShot.parse("CANDY_URL=http://localhost:5173\r\nCANDY_OK\r\n"), .ok(url: "http://localhost:5173"))
+        XCTAssertEqual(DirectShot.parse("CANDY_OK"), .ok(url: nil))
+        XCTAssertEqual(DirectShot.parse("CANDY_BLACK"), .black)
+        XCTAssertEqual(DirectShot.parse("CANDY_NOAPP"), .noApp)
+        XCTAssertEqual(DirectShot.parse("CANDY_NOBROWSER"), .noBrowser)
+        XCTAssertEqual(DirectShot.parse("CANDY_ERR Access denied"), .failed("Access denied"))
+        XCTAssertEqual(DirectShot.parse("garbage"), .failed("The capture didn't finish."))
+    }
+}
+
+final class VoiceCommandTests: XCTestCase {
+    func testCommands() {
+        XCTAssertEqual(VoiceCommand.parse("Stop.", permissionPending: false), .stop)
+        XCTAssertEqual(VoiceCommand.parse("Candy, stop please", permissionPending: false), .stop)
+        XCTAssertEqual(VoiceCommand.parse("रुक जाओ", permissionPending: false), .stop)
+        XCTAssertEqual(VoiceCommand.parse("phir se bolo yaar", permissionPending: false), .repeatLast)
+        XCTAssertEqual(VoiceCommand.parse("Take a screenshot", permissionPending: false), .screenshotApp)
+        XCTAssertEqual(VoiceCommand.parse("show my screen", permissionPending: false), .screenshotScreen)
+        XCTAssertEqual(VoiceCommand.parse("What's happening?", permissionPending: false), .status)
+        XCTAssertEqual(VoiceCommand.parse("undo that", permissionPending: false), .undo)
+        XCTAssertEqual(VoiceCommand.parse("Bye!", permissionPending: false), .endCall)
+        XCTAssertEqual(VoiceCommand.parse("read the whole reply", permissionPending: false), .readFull)
+    }
+
+    func testRequestsGoToTheAgent() {
+        XCTAssertNil(VoiceCommand.parse("stop using Redux in the cart page", permissionPending: false))
+        XCTAssertNil(VoiceCommand.parse("add a screenshot button to settings", permissionPending: false))
+        XCTAssertNil(VoiceCommand.parse("yes", permissionPending: false))
+        XCTAssertNil(VoiceCommand.parse("okay", permissionPending: false))
+        XCTAssertNil(VoiceCommand.parse("", permissionPending: false))
+    }
+
+    func testApprovals() {
+        XCTAssertEqual(VoiceCommand.parse("Yes, go ahead", permissionPending: true), .approve)
+        XCTAssertEqual(VoiceCommand.parse("go ahead", permissionPending: true), .approve)
+        XCTAssertEqual(VoiceCommand.parse("haan", permissionPending: true), .approve)
+        XCTAssertEqual(VoiceCommand.parse("हाँ", permissionPending: true), .approve)
+        XCTAssertEqual(VoiceCommand.parse("okay", permissionPending: true), .approve)
+        XCTAssertEqual(VoiceCommand.parse("no", permissionPending: true), .deny)
+        XCTAssertEqual(VoiceCommand.parse("cancel", permissionPending: true), .deny)
+        XCTAssertEqual(VoiceCommand.parse("mat karo", permissionPending: true), .deny)
+        XCTAssertEqual(VoiceCommand.answer("yes please"), true)
+        XCTAssertEqual(VoiceCommand.answer("nahi"), false)
+        XCTAssertNil(VoiceCommand.answer("maybe later"))
+    }
+
+    func testSpokenSummaries() {
+        XCTAssertEqual(CallScript.readable("SAY: Done.\n\n```swift\nlet x = 1\n```\nThe **button** works."),
+                       "Done. (code on screen) The button works.")
+        let bash = PermissionRequest(id: "p", sessionID: "s", action: "bash", resources: ["npm install"], message: nil)
+        XCTAssertEqual(CallScript.permissionQuestion(bash), "I want to run: npm install Should I go ahead? Say yes or no.")
+        let edit = PermissionRequest(id: "p", sessionID: "s", action: "edit", resources: ["C:\\app\\src\\Login.tsx"], message: nil)
+        XCTAssertTrue(CallScript.permissionQuestion(edit).hasPrefix("I want to edit Login.tsx."))
+        let reply = ChatMessage(id: "m", role: .assistant, text: "",
+                                tools: [ToolCall(id: "t", name: "edit", status: "running", input: #"{"filePath":"/a/b/cart.ts"}"#)])
+        XCTAssertEqual(CallScript.status(reply, working: true), "Editing cart.ts.")
+        XCTAssertEqual(CallScript.status(reply, working: false), "I'm not working on anything right now.")
+    }
+}

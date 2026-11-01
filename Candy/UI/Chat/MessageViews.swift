@@ -248,6 +248,52 @@ struct PermissionCard: View {
     }
 }
 
+/// A screenshot Candy took directly on the PC: capturing, the picture, or what went wrong.
+struct LocalShotCard: View {
+    let shot: LocalShot
+    let load: (String) async throws -> Data
+    let onZoom: (UIImage) -> Void
+    let onRetry: () -> Void
+    let onAskAgent: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(shot.kind == .app ? "Screenshot of the app" : "Screenshot of your PC", systemImage: "camera")
+                .font(CandyFont.labelSmall)
+                .foregroundStyle(Palette.onSurfaceVariant)
+            switch shot.state {
+            case .capturing:
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(shot.kind == .app ? "Opening your app…" : "Capturing your screen…").font(CandyFont.bodyMedium)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.containerLowest, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Palette.outlineVariant, lineWidth: 1))
+            case .ready(let path, let note):
+                ScreenshotCard(path: path, load: load, onZoom: onZoom)
+                if let note {
+                    Text(note).font(CandyFont.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
+                }
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(message).font(CandyFont.bodyMedium)
+                    HStack(spacing: 10) {
+                        Button("Try again", action: onRetry).buttonStyle(SecondaryButtonStyle())
+                        Button("Ask the agent", action: onAskAgent).buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.containerLowest, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Palette.outlineVariant, lineWidth: 1))
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
 /// A screenshot the agent saved, loaded from the PC. Tap to view full screen.
 struct ScreenshotCard: View {
     let path: String

@@ -19,6 +19,8 @@ protocol ChatDataSource: AnyObject {
     func events() -> AsyncStream<ServerEvent>
     /// Raw bytes of a file in the project, e.g. a screenshot the agent saved.
     func readFile(directory: String?, path: String) async throws -> Data
+    /// Runs one command on the PC without the model and returns its output (fast screenshots).
+    func runShell(directory: String?, command: String, timeoutMs: Int) async throws -> String
 }
 
 // MARK: - Demo data
@@ -297,6 +299,12 @@ final class DemoBackend: @unchecked Sendable {
     func projects() -> [Project] { DemoData.projects() }
     func agents() -> [AgentInfo] { DemoData.agents() }
     func models() -> [ModelInfo] { DemoData.models() }
+
+    /// Pretends to run a capture command: the demo screenshot is served for any `.candy/shots/` path.
+    func runShell(command: String) async throws -> String {
+        try await Task.sleep(nanoseconds: 700_000_000)
+        return "CANDY_URL=http://localhost:5173\nCANDY_OK"
+    }
 
     func readFile(path: String) throws -> Data {
         guard path.hasPrefix(".candy/shots/") else { throw CandyError("File not found in the demo.") }

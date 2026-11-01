@@ -139,7 +139,7 @@ enum ShotKind: String, CaseIterable {
 /// `.candy/shots/` in the project, then reads it back through the file API.
 enum Screenshots {
     private static let marker = "[Candy screenshot: "
-    private static let pathRegex = try! NSRegularExpression(pattern: #"\.candy/shots/[A-Za-z0-9._-]+\.png"#)
+    private static let pathRegex = try! NSRegularExpression(pattern: #"\.candy/shots/[A-Za-z0-9._-]+\.(png|jpg)"#)
 
     static func newPath(_ kind: ShotKind, now: Millis = nowMillis()) -> String {
         ".candy/shots/\(now)-\(kind.tag).png"

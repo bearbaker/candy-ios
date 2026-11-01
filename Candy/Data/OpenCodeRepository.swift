@@ -146,8 +146,9 @@ final class OpenCodeRepository: ChatDataSource {
         if let directory { headers["x-opencode-directory"] = Net.formEncode(directory) }
         let body: JSONObject = ["command": command, "timeout": timeoutMs, "metadata": ["source": "candy"]]
         let created = JSON.parse(try await client.data("POST", "api/shell", body: body, headers: headers)) as? JSONObject
-        guard let id = created?.obj("data")?.str("id") ?? created?.str("id") else {
-            throw CandyError("OpenCode didn't start the command.")
+        // Anything but a shell record (an older OpenCode, a web page) means the API isn't there.
+        guard let id = created?.obj("data")?.str("id") ?? created?.str("id"), id.hasPrefix("sh_") else {
+            throw HTTPStatusError(code: 404)
         }
         let path = "api/shell/" + Net.segment(id)
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000 + 10)
@@ -155,15 +156,20 @@ final class OpenCodeRepository: ChatDataSource {
         while status == "running" && Date() < deadline {
             try await Task.sleep(nanoseconds: 250_000_000)
             let info = JSON.parse(try await client.data("GET", path, headers: headers)) as? JSONObject
-            status = info?.obj("data")?.str("status") ?? info?.str("status") ?? "exited"
+            guard let value = info?.obj("data")?.str("status") ?? info?.str("status") else { throw HTTPStatusError(code: 404) }
+            status = value
         }
         let page = JSON.parse(try await client.data("GET", path + "/output",
                                                     query: [URLQueryItem(name: "limit", value: "65536")],
                                                     headers: headers)) as? JSONObject
         let output = page?.obj("data")?.str("output") ?? page?.str("output") ?? ""
-        let client = self.client
-        Task { _ = try? await client.data("DELETE", path, headers: headers) }
-        if status == "running" { throw CandyError("The capture took too long.") }
+        switch status {
+        case "running": throw CandyError("The capture took too long.")
+        case "timeout": throw CandyError("The capture timed out on your PC.")
+        case "killed": throw CandyError("The capture was stopped on your PC.")
+        default: break
+        }
+        // The command's output is kept on the PC (OpenCode's shell folder) so a failure can be looked into.
         return output
     }
 }

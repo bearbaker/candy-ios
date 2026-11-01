@@ -240,6 +240,10 @@ final class ChatModel {
                 setShot(id, .failed("Can't reach your PC."))
                 return "I can't reach your PC."
             }
+            if let candy = error as? CandyError {
+                setShot(id, .failed(candy.message))
+                return "The screenshot failed. " + candy.message
+            }
             // Older OpenCode without the shell API, or the command was refused: the agent does it the slow way.
             dropShot(id)
             askAgentForScreenshot(kind)

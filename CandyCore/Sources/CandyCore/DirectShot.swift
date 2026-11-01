@@ -48,7 +48,7 @@ enum DirectShot {
         url.range(of: #"^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/\-]*)?$"#, options: .regularExpression) != nil
     }
 
-    static func timeoutMs(_ kind: ShotKind) -> Int { kind == .app ? 45_000 : 20_000 }
+    static func timeoutMs(_ kind: ShotKind) -> Int { kind == .app ? 60_000 : 40_000 }
 
     /// The shell command for OpenCode's shell API.
     static func command(_ kind: ShotKind, os: HostOS, path: String, urls: [String]) -> String {
@@ -84,7 +84,9 @@ enum DirectShot {
             let message = String(error.dropFirst("CANDY_ERR".count)).trimmed()
             return .failed(message.isEmpty ? "The capture failed." : message)
         }
-        return .failed("The capture didn't finish.")
+        let tail = lines.filter { !$0.isEmpty }.suffix(3).joined(separator: " ")
+        if tail.isEmpty { return .failed("The capture didn't finish.") }
+        return .failed("The capture didn't finish: " + String(tail.prefix(200)))
     }
 
     // MARK: Scripts

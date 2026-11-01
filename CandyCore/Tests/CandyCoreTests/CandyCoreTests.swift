@@ -445,7 +445,8 @@ final class DirectShotTests: XCTestCase {
         XCTAssertEqual(DirectShot.parse("CANDY_NOAPP"), .noApp)
         XCTAssertEqual(DirectShot.parse("CANDY_NOBROWSER"), .noBrowser)
         XCTAssertEqual(DirectShot.parse("CANDY_ERR Access denied"), .failed("Access denied"))
-        XCTAssertEqual(DirectShot.parse("garbage"), .failed("The capture didn't finish."))
+        XCTAssertEqual(DirectShot.parse("garbage"), .failed("The capture didn't finish: garbage"))
+        XCTAssertEqual(DirectShot.parse("\n\n"), .failed("The capture didn't finish."))
     }
 }
 

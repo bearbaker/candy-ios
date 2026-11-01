@@ -420,18 +420,19 @@ final class DirectShotTests: XCTestCase {
         XCTAssertFalse(DirectShot.isSafeURL("http://a b"))
     }
 
-    func testWindowsCommandIsEncodedPowerShell() throws {
+    func testWindowsCommandIsPlainPowerShell() throws {
         let command = DirectShot.command(.screen, os: .windows, path: ".candy/shots/1-screen.jpg", urls: [])
-        XCTAssertTrue(command.hasPrefix("powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand "))
-        let base64 = String(command.split(separator: " ").last ?? "")
-        let bytes = [UInt8](try XCTUnwrap(Data(base64Encoded: base64)))
-        var units: [UInt16] = []
-        var i = 0
-        while i + 1 < bytes.count { units.append(UInt16(bytes[i]) | UInt16(bytes[i + 1]) << 8); i += 2 }
-        let script = String(decoding: units, as: UTF16.self)
-        XCTAssertTrue(script.contains(#"'.candy\shots\1-screen.jpg'"#))
-        XCTAssertTrue(script.contains("CopyFromScreen"))
-        XCTAssertFalse(script.contains("\\#("))
+        XCTAssertFalse(command.contains("EncodedCommand"))
+        XCTAssertFalse(command.contains("DllImport"))
+        XCTAssertFalse(command.contains("\""), "double quotes get mangled on the way to PowerShell")
+        XCTAssertTrue(command.contains(#"'.candy\shots\1-screen.jpg'"#))
+        XCTAssertTrue(command.contains("CopyFromScreen"))
+        XCTAssertTrue(command.contains(#"'^\.candy[\\/]?$'"#))
+
+        let windowsApp = DirectShot.command(.app, os: .windows, path: ".candy/shots/2-app.png", urls: ["http://localhost:5173"])
+        XCTAssertFalse(windowsApp.contains("\""))
+        XCTAssertTrue(windowsApp.contains("@('http://localhost:5173')"))
+        XCTAssertTrue(windowsApp.contains(#"'\Microsoft\Edge\Application\msedge.exe'"#))
 
         let app = DirectShot.command(.app, os: .mac, path: ".candy/shots/2-app.png", urls: ["http://localhost:3000"])
         XCTAssertTrue(app.contains("'http://localhost:3000'"))

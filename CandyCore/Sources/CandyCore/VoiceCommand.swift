@@ -59,9 +59,9 @@ enum VoiceCommand: Equatable {
         let order: [VoiceCommand] = permissionPending
             ? [.approve, .deny, .stop, .repeatLast, .readFull, .screenshotApp, .screenshotScreen, .status, .undo, .endCall]
             : [.stop, .repeatLast, .readFull, .screenshotApp, .screenshotScreen, .status, .undo, .endCall]
-        for command in order where phrases[command]?.contains(phrase) == true { return command }
-        // "Cancel" while a permission waits means "don't".
+        // "Cancel" while a permission waits means "don't", not "stop the agent".
         if permissionPending && (phrase == "cancel" || phrase == "cancel that") { return .deny }
+        for command in order where phrases[command]?.contains(phrase) == true { return command }
         return nil
     }
 

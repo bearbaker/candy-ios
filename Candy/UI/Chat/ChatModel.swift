@@ -204,6 +204,13 @@ final class ChatModel {
         let path = DirectShot.newPath(kind, os: os)
         let urlKey = "app_url:" + (directory ?? "")
         let urls = DirectShot.candidateURLs(saved: UserDefaults.standard.string(forKey: urlKey))
+        // Antivirus blocked the direct command before: go straight to the agent (retried after each update).
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        let blockedKey = "shot_blocked:\(kind.tag):\(build)"
+        if UserDefaults.standard.bool(forKey: blockedKey) {
+            askAgentForScreenshot(kind)
+            return "I asked the agent to take the screenshot."
+        }
         let now = nowMillis()
         let id = "shot-\(now)-\(kind.tag)"
         localShots.append(LocalShot(id: id, kind: kind, created: now, state: .capturing))
@@ -231,6 +238,11 @@ final class ChatModel {
                 dropShot(id)
                 askAgentForScreenshot(kind)
                 return "I asked the agent to take the screenshot."
+            case .blocked:
+                UserDefaults.standard.set(true, forKey: blockedKey)
+                dropShot(id)
+                askAgentForScreenshot(kind)
+                return "Your antivirus blocked the quick screenshot, so I asked the agent to take it."
             case .failed(let message):
                 setShot(id, .failed(message))
                 return "The screenshot failed. " + message

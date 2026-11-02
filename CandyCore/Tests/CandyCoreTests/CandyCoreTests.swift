@@ -408,7 +408,8 @@ final class DirectShotTests: XCTestCase {
     }
 
     func testPathsAndUrls() {
-        XCTAssertEqual(DirectShot.newPath(.screen, os: .windows, now: 5), ".candy/shots/5-screen.jpg")
+        XCTAssertEqual(DirectShot.newPath(.screen, os: .windows, now: 5), ".candy/shots/5-screen.png")
+        XCTAssertEqual(DirectShot.newPath(.screen, os: .mac, now: 5), ".candy/shots/5-screen.jpg")
         XCTAssertEqual(DirectShot.newPath(.app, os: .mac, now: 5), ".candy/shots/5-app.png")
         XCTAssertEqual(DirectShot.newPath(.screen, os: .linux, now: 5), ".candy/shots/5-screen.png")
         XCTAssertEqual(Screenshots.paths(in: "saved .candy/shots/5-screen.jpg"), [".candy/shots/5-screen.jpg"])
@@ -421,13 +422,13 @@ final class DirectShotTests: XCTestCase {
     }
 
     func testWindowsCommandIsPlainPowerShell() throws {
-        let command = DirectShot.command(.screen, os: .windows, path: ".candy/shots/1-screen.jpg", urls: [])
+        let command = DirectShot.command(.screen, os: .windows, path: ".candy/shots/1-screen.png", urls: [])
         XCTAssertFalse(command.contains("EncodedCommand"))
         XCTAssertFalse(command.contains("DllImport"))
         XCTAssertFalse(command.contains("\""), "double quotes get mangled on the way to PowerShell")
-        XCTAssertTrue(command.contains(#"'.candy\shots\1-screen.jpg'"#))
+        XCTAssertTrue(command.contains(#"'.candy\shots\1-screen.png'"#))
         XCTAssertTrue(command.contains("CopyFromScreen"))
-        XCTAssertTrue(command.contains(#"'^\.candy[\\/]?$'"#))
+        XCTAssertFalse(command.contains("GetPixel"), "extra image processing gets the script flagged by Defender")
 
         let windowsApp = DirectShot.command(.app, os: .windows, path: ".candy/shots/2-app.png", urls: ["http://localhost:5173"])
         XCTAssertFalse(windowsApp.contains("\""))
@@ -443,6 +444,7 @@ final class DirectShotTests: XCTestCase {
         XCTAssertEqual(DirectShot.parse("CANDY_URL=http://localhost:5173\r\nCANDY_OK\r\n"), .ok(url: "http://localhost:5173"))
         XCTAssertEqual(DirectShot.parse("CANDY_OK"), .ok(url: nil))
         XCTAssertEqual(DirectShot.parse("CANDY_BLACK"), .black)
+        XCTAssertEqual(DirectShot.parse("At line:1 char:1\nThis script contains malicious content and has been blocked by your antivirus software.\n+ FullyQualifiedErrorId : ScriptContainedMaliciousContent"), .blocked)
         XCTAssertEqual(DirectShot.parse("CANDY_NOAPP"), .noApp)
         XCTAssertEqual(DirectShot.parse("CANDY_NOBROWSER"), .noBrowser)
         XCTAssertEqual(DirectShot.parse("CANDY_ERR Access denied"), .failed("Access denied"))

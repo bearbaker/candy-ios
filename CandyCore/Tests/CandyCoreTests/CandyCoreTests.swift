@@ -428,6 +428,7 @@ final class DirectShotTests: XCTestCase {
         XCTAssertFalse(command.contains("\""), "double quotes get mangled on the way to PowerShell")
         XCTAssertTrue(command.contains(#"'.candy\shots\1-screen.png'"#))
         XCTAssertTrue(command.contains("CopyFromScreen"))
+        XCTAssertTrue(command.contains(#"'HKCU:\Control Panel\Desktop\WindowMetrics'"#), "scaled displays need the applied DPI")
         XCTAssertFalse(command.contains("GetPixel"), "extra image processing gets the script flagged by Defender")
 
         let windowsApp = DirectShot.command(.app, os: .windows, path: ".candy/shots/2-app.png", urls: ["http://localhost:5173"])

@@ -90,6 +90,8 @@ enum DirectShot {
 
     // Windows scripts stay deliberately plain: Defender's script scanner blocks screen captures
     // that also resize, re-encode or sample pixels, but lets this classic form through.
+    // PowerShell isn't DPI-aware, so with display scaling (125%, 150%…) the screen size it reports
+    // is scaled down; Windows' applied DPI turns it back into real pixels for a full capture.
     private static func windowsScreen(_ path: String) -> String {
         """
         Add-Type -AssemblyName System.Windows.Forms
@@ -97,9 +99,18 @@ enum DirectShot {
         $out = Join-Path (Get-Location) '\(windowsPath(path))'
         New-Item -ItemType Directory -Force -Path (Split-Path $out) | Out-Null
         $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-        $bitmap = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+        $scale = 1.0
+        $probe = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero)
+        if ($probe.DpiX -eq 96) {
+          $applied = (Get-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop\\WindowMetrics' -Name AppliedDPI -ErrorAction SilentlyContinue).AppliedDPI
+          if ($applied -gt 96) { $scale = $applied / 96 }
+        }
+        $probe.Dispose()
+        $width = [int][Math]::Round($bounds.Width * $scale)
+        $height = [int][Math]::Round($bounds.Height * $scale)
+        $bitmap = New-Object System.Drawing.Bitmap($width, $height)
         $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-        $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+        $graphics.CopyFromScreen(0, 0, 0, 0, (New-Object System.Drawing.Size($width, $height)))
         $bitmap.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
         $graphics.Dispose()
         $bitmap.Dispose()

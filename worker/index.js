@@ -55,8 +55,10 @@ async function session(request, env) {
   }
   await ensureSchema(env);
   const limit = limits(env);
-  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
   const today = day();
+  await cleanup(env, today);
+  // Only a one-way hash of the IP (salted with the day) is kept, for the per-IP limit.
+  const ip = await sha256(`${request.headers.get("CF-Connecting-IP") || "unknown"}|${today}|${env.SESSION_SECRET}`);
   const row = await env.DB.prepare(
     "INSERT INTO sessions (ip, day, count) VALUES (?1, ?2, 1) ON CONFLICT(ip, day) DO UPDATE SET count = count + 1 RETURNING count"
   ).bind(ip, today).first();
@@ -231,6 +233,18 @@ async function ensureSchema(env) {
   schemaReady = true;
 }
 
+// Usage counts are kept 30 days, IP hashes 2 days.
+let lastCleanup = "";
+async function cleanup(env, today) {
+  if (lastCleanup === today) return;
+  lastCleanup = today;
+  const daysAgo = (n) => new Date(Date.parse(today) - n * 86400 * 1000).toISOString().slice(0, 10);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM usage WHERE day < ?1").bind(daysAgo(30)),
+    env.DB.prepare("DELETE FROM sessions WHERE day < ?1").bind(daysAgo(2)),
+  ]);
+}
+
 async function usage(env, install, today) {
   const row = await env.DB.prepare("SELECT stt_seconds AS stt, tts_chars AS tts FROM usage WHERE install = ?1 AND day = ?2").bind(install, today).first();
   return { stt: row?.stt ?? 0, tts: row?.tts ?? 0 };
@@ -270,6 +284,10 @@ async function hmac(secret, text) {
   if (!secret || secret.length < 32) throw new Error("SESSION_SECRET is missing or too short");
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text))));
+}
+
+async function sha256(text) {
+  return b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
 }
 
 function timingSafeEqual(a, b) {

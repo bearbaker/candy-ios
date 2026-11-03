@@ -474,7 +474,8 @@ final class CandyCall {
     }
 
     private func run() async {
-        speech = voice.callVoice.effective(hasKey: !voice.sarvamKey.isEmpty)
+        // Sarvam voices work without a personal key through Candy's free relay (Apple's voice is the fallback).
+        speech = voice.callVoice.effective(hasKey: true)
         audio.begin(voice: speech, sarvamKey: voice.sarvamKey)
         try? await Task.sleep(nanoseconds: 900_000_000) // let a Bluetooth link settle so the greeting isn't clipped
         await say("Hi, it's Candy. What should we build?")

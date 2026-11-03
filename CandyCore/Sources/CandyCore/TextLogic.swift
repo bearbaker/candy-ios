@@ -252,7 +252,7 @@ enum VoiceMode: String, CaseIterable, Identifiable {
 
     var hint: String {
         switch self {
-        case .sarvamHinglish: return "Live, best for Hinglish. Paid (~₹30/hour of audio), needs your API key."
+        case .sarvamHinglish: return "Live, best for Hinglish. Free daily minutes, or unlimited with your own Sarvam key."
         case .appleEnglishIndia: return "Live, fast and accurate. Uses Apple speech."
         case .appleHindi: return "Live Hindi and Hinglish. Uses Apple speech."
         case .englishOnDevice: return "Live, audio never leaves the phone. English only."

@@ -502,3 +502,35 @@ final class VoiceCommandTests: XCTestCase {
         XCTAssertEqual(CallScript.status(reply, working: false), "I'm not working on anything right now.")
     }
 }
+
+final class CandyVoiceAPITests: XCTestCase {
+    func testRelayURLsKeepSarvamQuery() throws {
+        let stt = try XCTUnwrap(URLComponents(url: CandyVoiceAPI.sttURL(script: "codemix"), resolvingAgainstBaseURL: false))
+        XCTAssertEqual(stt.scheme, "wss")
+        XCTAssertEqual(stt.host, "candy-voice.naveenworkstation.workers.dev")
+        XCTAssertEqual(stt.path, "/v1/stt")
+        XCTAssertEqual(stt.queryItems?.first { $0.name == "mode" }?.value, "codemix")
+        XCTAssertEqual(stt.queryItems?.first { $0.name == "sample_rate" }?.value, "16000")
+
+        let tts = try XCTUnwrap(URLComponents(url: CandyVoiceAPI.ttsURL, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(tts.path, "/v1/tts")
+        XCTAssertEqual(tts.queryItems?.first { $0.name == "model" }?.value, "bulbul:v4-flash")
+        XCTAssertEqual(CandyVoiceAPI.sessionURL.absoluteString, "https://candy-voice.naveenworkstation.workers.dev/v1/session")
+    }
+
+    func testSessionParsing() throws {
+        let body = try XCTUnwrap(JSON.parse(CandyVoiceAPI.sessionBody(deviceToken: Data([1, 2, 3]), install: "abc")) as? JSONObject)
+        XCTAssertEqual(body.str("deviceToken"), "AQID")
+        XCTAssertEqual(body.str("install"), "abc")
+        let session = CandyVoiceAPI.parseSession(Data(#"{"token":"v1.x.9.sig","expires":1800000000,"limits":{}}"#.utf8))
+        XCTAssertEqual(session, CandyVoiceAPI.Session(token: "v1.x.9.sig", expires: Date(timeIntervalSince1970: 1_800_000_000)))
+        XCTAssertNil(CandyVoiceAPI.parseSession(Data(#"{"error":"quota"}"#.utf8)))
+    }
+
+    func testFriendlyErrors() {
+        XCTAssertTrue(CandyVoiceAPI.friendlyError(status: 429).hasPrefix("Today's free Hinglish minutes are used up"))
+        XCTAssertEqual(CandyVoiceAPI.friendlyError(status: nil, closeCode: 4429), CandyVoiceAPI.friendlyError(status: 429))
+        XCTAssertEqual(CandyVoiceAPI.friendlyError(status: 403), "Couldn't verify this iPhone for Candy's free voice.")
+        XCTAssertEqual(CandyVoiceAPI.friendlyError(status: nil), "Candy's voice service isn't reachable right now.")
+    }
+}

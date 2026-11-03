@@ -192,16 +192,20 @@ final class SarvamEngine: SpeechEngine, @unchecked Sendable {
     }
 
     func start(onPartial: @escaping @Sendable (String) -> Void, onLevel: @escaping @Sendable (Float) -> Void) async throws {
-        guard !apiKey.isEmpty else {
-            throw CandyError("Add your Sarvam API key in Settings → Voice input to use this mode.")
-        }
         transcript.clear()
-        var request = URLRequest(url: SarvamTranscript.url(script: script))
-        request.setValue(apiKey, forHTTPHeaderField: "api-subscription-key")
+        // With your own key Candy talks to Sarvam directly; without one it uses Candy's free relay.
+        var request: URLRequest
+        if apiKey.isEmpty {
+            request = try await CandyVoiceSession.shared.request(CandyVoiceAPI.sttURL(script: script))
+        } else {
+            request = URLRequest(url: SarvamTranscript.url(script: script))
+            request.setValue(apiKey, forHTTPHeaderField: "api-subscription-key")
+        }
+        let relayed = apiKey.isEmpty
         let socket = URLSession.shared.webSocketTask(with: request)
         lock.withLock { self.socket = socket; fatal = nil; closed = false }
         socket.resume()
-        receive(socket, onPartial: onPartial)
+        receive(socket, relayed: relayed, onPartial: onPartial)
 
         converter = AVAudioConverter(from: mic.inputFormat, to: Self.target)
         try mic.start { [weak self] buffer in
@@ -213,17 +217,25 @@ final class SarvamEngine: SpeechEngine, @unchecked Sendable {
         }
     }
 
-    private func receive(_ socket: URLSessionWebSocketTask, onPartial: @escaping @Sendable (String) -> Void) {
+    private func receive(_ socket: URLSessionWebSocketTask, relayed: Bool, onPartial: @escaping @Sendable (String) -> Void) {
         socket.receive { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error):
                 self.lock.withLock {
                     if !self.closed {
-                        if self.fatal == nil, self.transcript.text.isEmpty {
-                            let code = (socket.response as? HTTPURLResponse)?.statusCode
-                            self.fatal = code.map { SarvamTranscript.friendlyError(code: nil, status: $0, message: nil) }
-                                ?? "Couldn't reach Sarvam. Check your internet connection. (\(error.localizedDescription))"
+                        let code = (socket.response as? HTTPURLResponse)?.statusCode
+                        let close = socket.closeCode.rawValue
+                        if relayed && (code == 429 || close == CandyVoiceAPI.quotaCloseCode) {
+                            self.fatal = CandyVoiceAPI.friendlyError(status: 429)
+                        } else if self.fatal == nil, self.transcript.text.isEmpty {
+                            if relayed {
+                                if code == 401 { Task { await CandyVoiceSession.shared.invalidate() } }
+                                self.fatal = CandyVoiceAPI.friendlyError(status: code)
+                            } else {
+                                self.fatal = code.map { SarvamTranscript.friendlyError(code: nil, status: $0, message: nil) }
+                                    ?? "Couldn't reach Sarvam. Check your internet connection. (\(error.localizedDescription))"
+                            }
                         }
                         self.closed = true
                     }
@@ -253,7 +265,7 @@ final class SarvamEngine: SpeechEngine, @unchecked Sendable {
                     default: break
                     }
                 }
-                if !self.lock.withLock({ self.closed }) { self.receive(socket, onPartial: onPartial) }
+                if !self.lock.withLock({ self.closed }) { self.receive(socket, relayed: relayed, onPartial: onPartial) }
             }
         }
     }

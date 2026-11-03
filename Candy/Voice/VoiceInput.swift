@@ -31,7 +31,7 @@ final class VoiceInput {
     private(set) var level: Float = 0
     private(set) var seconds = 0
     private(set) var results: [String: VoiceResult] = [:]
-    /// The voice "Call Candy" reads replies with. Unset means Hinglish with a Sarvam key, Apple's voice without.
+    /// The voice "Call Candy" reads replies with. Unset means Hinglish with a personal Sarvam key, Apple's voice without.
     private(set) var savedCallVoice: String?
     var callVoice: CallVoice { CallVoice.resolve(saved: savedCallVoice, hasKey: !sarvamKey.isEmpty) }
 
@@ -231,8 +231,9 @@ final class CallAudio {
 
         appleLanguage = voice == .sarvamHindi ? "hi-IN" : "en-IN"
         player.start()
-        if voice.sarvam && !sarvamKey.trimmed().isEmpty {
+        if voice.sarvam {
             // Open the voice connection now, so the first line doesn't wait for it.
+            // Without a personal key this goes through Candy's free relay.
             let speaker = SarvamSpeaker(apiKey: sarvamKey, voice: voice, player: player)
             speaker.connect()
             sarvam = speaker

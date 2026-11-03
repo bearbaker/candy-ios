@@ -149,8 +149,8 @@ struct SettingsView: View {
     @ViewBuilder private var sarvamKeyRows: some View {
         HStack {
             Group {
-                if revealKey { TextField("Sarvam API key", text: $keyDraft) }
-                else { SecureField("Sarvam API key", text: $keyDraft) }
+                if revealKey { TextField("Your Sarvam API key (optional)", text: $keyDraft) }
+                else { SecureField("Your Sarvam API key (optional)", text: $keyDraft) }
             }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -163,16 +163,16 @@ struct SettingsView: View {
     private var callFooter: String {
         guard app.voice.callVoice.sarvam else { return "Replies are read with Apple's built-in voice." }
         if app.voice.sarvamKey.isEmpty {
-            return "Needs your Sarvam API key (dashboard.sarvam.ai). Until then, Apple's voice is used."
+            return "Free daily voice through Candy. Add your own Sarvam key (dashboard.sarvam.ai) for unlimited use. Falls back to Apple's voice if Sarvam isn't available."
         }
-        return "Streams Sarvam's Bulbul voice, about ₹1 per 1,000 characters read aloud. Falls back to Apple's voice if Sarvam fails."
+        return "Uses your Sarvam key, about ₹1 per 1,000 characters read aloud. Falls back to Apple's voice if Sarvam fails."
     }
 
     private var voiceFooter: String {
         if app.voice.mode.sarvam {
             return app.voice.sarvamKey.isEmpty
-                ? "Needed for this mode. Get a key at dashboard.sarvam.ai. Stored only on this phone."
-                : "Key saved on this phone. Audio goes to Sarvam only while you dictate."
+                ? "Free: 15 minutes a day through Candy's voice service. For unlimited use, add your own key from dashboard.sarvam.ai. It stays only on this phone."
+                : "Your key is saved only on this phone. Audio goes to Sarvam only while you dictate."
         }
         if app.voice.mode.onDeviceOnly { return "Audio never leaves this iPhone." }
         return "Audio goes to Apple for transcription; only the text goes to your computer."

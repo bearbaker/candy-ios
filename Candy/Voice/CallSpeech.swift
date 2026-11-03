@@ -128,7 +128,8 @@ final class PCMPlayer: @unchecked Sendable {
 }
 
 /// Reads lines aloud with Sarvam Bulbul v4 Flash over one WebSocket kept open for the whole call,
-/// so a line starts playing as soon as its first audio arrives.
+/// so a line starts playing as soon as its first audio arrives. Without a personal key it goes
+/// through Candy's free relay.
 final class SarvamSpeaker: @unchecked Sendable {
     private let apiKey: String
     private let voice: CallVoice
@@ -138,6 +139,9 @@ final class SarvamSpeaker: @unchecked Sendable {
     private var codec = SarvamTTS.preferredCodec
     private var keepAlive: Task<Void, Never>?
     private var closed = false
+    /// The signed relay request, when there's no personal key.
+    private var relayRequest: URLRequest?
+    private var relayed: Bool { apiKey.isEmpty }
 
     // The line being spoken.
     private var line = 0
@@ -157,9 +161,11 @@ final class SarvamSpeaker: @unchecked Sendable {
 
     /// Opens the socket ahead of time and keeps it alive with pings (Sarvam closes idle sockets after a minute).
     func connect() {
-        lock.withLock {
-            closed = false
-            if socket == nil { openLocked() }
+        lock.withLock { closed = false }
+        Task { [weak self] in
+            guard let self else { return }
+            try? await self.prepare()
+            self.lock.withLock { if self.socket == nil && !self.closed { self.openLocked() } }
         }
         guard keepAlive == nil else { return }
         keepAlive = Task { [weak self] in
@@ -217,7 +223,15 @@ final class SarvamSpeaker: @unchecked Sendable {
 
     private struct SarvamRejected: Error { let message: String }
 
+    /// Gets a relay pass when needed (a no-op with a personal key).
+    private func prepare() async throws {
+        guard relayed, lock.withLock({ relayRequest == nil }) else { return }
+        let request = try await CandyVoiceSession.shared.request(CandyVoiceAPI.ttsURL)
+        lock.withLock { relayRequest = request }
+    }
+
     private func attempt(_ text: String) async throws {
+        try await prepare()
         let (myLine, task): (Int, URLSessionWebSocketTask?) = lock.withLock {
             if socket == nil && !closed { openLocked() }
             line += 1
@@ -263,8 +277,14 @@ final class SarvamSpeaker: @unchecked Sendable {
     // MARK: Socket
 
     private func openLocked() {
-        var request = URLRequest(url: SarvamTTS.url)
-        request.setValue(apiKey, forHTTPHeaderField: "api-subscription-key")
+        var request: URLRequest
+        if relayed {
+            guard let signed = relayRequest else { return }
+            request = signed
+        } else {
+            request = URLRequest(url: SarvamTTS.url)
+            request.setValue(apiKey, forHTTPHeaderField: "api-subscription-key")
+        }
         let task = URLSession.shared.webSocketTask(with: request)
         socket = task
         task.resume()
@@ -280,9 +300,16 @@ final class SarvamSpeaker: @unchecked Sendable {
                 self.lock.withLock {
                     guard self.socket === task else { return }
                     self.socket = nil
+                    let status = (task.response as? HTTPURLResponse)?.statusCode
+                    if self.relayed && status == 401 {
+                        // The pass expired: get a new one next time.
+                        self.relayRequest = nil
+                        Task { await CandyVoiceSession.shared.invalidate() }
+                    }
                     if self.speaking && self.failure == nil {
-                        let status = (task.response as? HTTPURLResponse)?.statusCode
-                        self.failure = SarvamTTS.friendlyError(status: status)
+                        self.failure = self.relayed
+                            ? CandyVoiceAPI.friendlyError(status: status, closeCode: task.closeCode.rawValue)
+                            : SarvamTTS.friendlyError(status: status)
                     }
                 }
             case .success(let message):

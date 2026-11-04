@@ -77,6 +77,7 @@ def api(method, path, body=None, ok_missing=False):
         if ok_missing and error.code == 404:
             return None
         print(f"::error::{method} {path} -> {error.code}: {detail[:3000]}")
+        error.candy_detail = detail
         raise
 
 
@@ -206,6 +207,81 @@ def main():
         print("Build:", b["attributes"]["version"])
     results["Build"] = step("Build", build)
 
+    # Age rating: Candy has none of the listed content. Field types vary (levels or yes/no),
+    # so a rejected field is retried with the other type.
+    def age_rating():
+        infos = api("GET", f"/v1/apps/{app_id}/appInfos")["data"]
+        live = {"READY_FOR_SALE", "READY_FOR_DISTRIBUTION"}
+        info = next((i for i in infos if i["attributes"].get("state") not in live), infos[0])
+        rating = api("GET", f"/v1/appInfos/{info['id']}/ageRatingDeclaration")["data"]
+        keep = {"ageRatingOverride", "ageRatingOverrideV2", "koreaAgeRatingOverride", "kidsAgeBand",
+                "developerAgeRatingInfoUrl", "gracRatingClassificationNumber"}
+        yes_no = {"advertising", "ageAssurance", "gambling", "healthOrWellnessTopics", "lootBox", "messagingAndChat",
+                  "parentalControls", "socialMedia", "socialMediaAgeRestricted", "unrestrictedWebAccess",
+                  "userGeneratedContent"}
+        values = {k: (False if k in yes_no else "NONE") for k in rating["attributes"] if k not in keep}
+        for _ in range(12):
+            try:
+                api("PATCH", f"/v1/ageRatingDeclarations/{rating['id']}", {"data": {
+                    "type": "ageRatingDeclarations", "id": rating["id"], "attributes": values}})
+                return
+            except urllib.error.HTTPError as error:
+                raise_again = True
+                body = getattr(error, "candy_detail", "")
+                for key in list(values):
+                    if f"/data/attributes/{key}" in body:
+                        values[key] = "NONE" if values[key] is False else False
+                        raise_again = False
+                if raise_again:
+                    raise
+        raise RuntimeError("age rating fields kept failing")
+    results["Age rating"] = step("Age rating", age_rating)
+
+    def content_rights():
+        api("PATCH", f"/v1/apps/{app_id}", {"data": {"type": "apps", "id": app_id,
+            "attributes": {"contentRightsDeclaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT"}}})
+    results["Content rights"] = step("Content rights", content_rights)
+
+    # Price: free, set only if no price exists yet.
+    def price():
+        current = api("GET", f"/v1/appPriceSchedules/{app_id}/manualPrices?include=appPricePoint&limit=5", ok_missing=True)
+        if current and current.get("data"):
+            print("Price already set:", json.dumps(current.get("included", []))[:300])
+            return
+        points = api("GET", f"/v1/apps/{app_id}/appPricePoints?filter[territory]=USA&limit=200")["data"]
+        free = next(p for p in points if float(p["attributes"]["customerPrice"]) == 0)
+        api("POST", "/v1/appPriceSchedules", {
+            "data": {"type": "appPriceSchedules", "relationships": {
+                "app": {"data": {"type": "apps", "id": app_id}},
+                "baseTerritory": {"data": {"type": "territories", "id": "USA"}},
+                "manualPrices": {"data": [{"type": "appPrices", "id": "${free}"}]}}},
+            "included": [{"type": "appPrices", "id": "${free}", "attributes": {"startDate": None},
+                          "relationships": {"appPricePoint": {"data": {"type": "appPricePoints", "id": free["id"]}}}}]})
+        print("Price set to free")
+    results["Price (free)"] = step("Price (free)", price)
+
+    # Availability: every territory, and new ones automatically. Only if not set yet.
+    def availability():
+        if api("GET", f"/v1/apps/{app_id}/appAvailabilityV2", ok_missing=True):
+            print("Availability already set")
+            return
+        territories, url = [], "/v1/territories?limit=200"
+        while url:
+            page = api("GET", url)
+            territories += [t["id"] for t in page["data"]]
+            url = page.get("links", {}).get("next")
+        included = [{"type": "territoryAvailabilities", "id": f"${{t{i}}}", "attributes": {"available": True},
+                     "relationships": {"territory": {"data": {"type": "territories", "id": t}}}}
+                    for i, t in enumerate(territories)]
+        api("POST", "/v2/appAvailabilities", {
+            "data": {"type": "appAvailabilities", "attributes": {"availableInNewTerritories": True},
+                     "relationships": {"app": {"data": {"type": "apps", "id": app_id}},
+                                       "territoryAvailabilities": {"data": [
+                                           {"type": "territoryAvailabilities", "id": x["id"]} for x in included]}}},
+            "included": included})
+        print("Available in", len(territories), "territories")
+    results["Availability"] = step("Availability", availability)
+
     # Read-only: what still needs doing.
     def inspect():
         sets = api("GET", f"/v1/appStoreVersionLocalizations/{loc_id}/appScreenshotSets")["data"]
@@ -228,7 +304,7 @@ def main():
     print("\nSummary")
     for name, done in results.items():
         print(f"  {'OK  ' if done else 'FAIL'} {name}")
-    print("Not done by this script: App Privacy, age rating, price, review contact name/phone, Submit for Review.")
+    print("Not done by this script: App Privacy answers, review contact name/phone, Submit for Review.")
     if not all(results.values()):
         sys.exit(1)
 

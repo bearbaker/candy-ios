@@ -47,5 +47,12 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.25), value: app.settings.isConfigured && !app.pairing)
         .background(Palette.background.ignoresSafeArea())
+        .task {
+            // App Store screenshots only (see ScreenshotMode).
+            guard ScreenshotMode.screen != nil else { return }
+            let route = ScreenshotMode.prepare(app)
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            path = route
+        }
     }
 }

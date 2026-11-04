@@ -151,18 +151,18 @@ def main():
         print("Name:", info_loc["attributes"].get("name"))
     results["Category, subtitle, privacy URL"] = step("Category, subtitle, privacy URL", app_info)
 
-    # Review notes (contact name and phone are added by hand in App Store Connect).
+    # Review notes. Apple needs a contact name and phone to create these, which are added by hand
+    # in App Store Connect; once they exist, the notes are kept up to date here.
     def review():
         detail = api("GET", f"/v1/appStoreVersions/{version_id}/appStoreReviewDetail", ok_missing=True)
-        attributes = {"notes": REVIEW_NOTES, "demoAccountRequired": False, "contactEmail": CONTACT_EMAIL}
-        if detail and detail.get("data"):
-            rid = detail["data"]["id"]
-            api("PATCH", f"/v1/appStoreReviewDetails/{rid}", {"data": {
-                "type": "appStoreReviewDetails", "id": rid, "attributes": attributes}})
-        else:
-            api("POST", "/v1/appStoreReviewDetails", {"data": {
-                "type": "appStoreReviewDetails", "attributes": attributes,
-                "relationships": {"appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}}}}})
+        if not (detail and detail.get("data")):
+            print("No review details yet: add the contact name, phone and email in App Store Connect.")
+            print("Notes to paste:\n" + REVIEW_NOTES)
+            return
+        rid = detail["data"]["id"]
+        api("PATCH", f"/v1/appStoreReviewDetails/{rid}", {"data": {
+            "type": "appStoreReviewDetails", "id": rid,
+            "attributes": {"notes": REVIEW_NOTES, "demoAccountRequired": False}}})
     results["Review notes"] = step("Review notes", review)
 
     # Screenshots: replace the 6.7"/6.9" set.
@@ -205,6 +205,25 @@ def main():
             {"data": {"type": "builds", "id": b["id"]}})
         print("Build:", b["attributes"]["version"])
     results["Build"] = step("Build", build)
+
+    # Read-only: what still needs doing.
+    def inspect():
+        sets = api("GET", f"/v1/appStoreVersionLocalizations/{loc_id}/appScreenshotSets")["data"]
+        for shot_set in sets:
+            for shot in api("GET", f"/v1/appScreenshotSets/{shot_set['id']}/appScreenshots")["data"]:
+                a = shot["attributes"]
+                asset = a.get("imageAsset") or {}
+                url = (asset.get("templateUrl") or "").replace("{w}", "430").replace("{h}", "932").replace("{f}", "png")
+                print("SHOT", shot_set["attributes"]["screenshotDisplayType"], a.get("fileName"),
+                      (a.get("assetDeliveryState") or {}).get("state"), url)
+        infos = api("GET", f"/v1/apps/{app_id}/appInfos")["data"]
+        for info in infos:
+            rating = api("GET", f"/v1/appInfos/{info['id']}/ageRatingDeclaration", ok_missing=True)
+            print("AGE_RATING", info["id"], json.dumps((rating or {}).get("data", {}).get("attributes"), sort_keys=True))
+        for path in (f"/v1/apps/{app_id}/appPriceSchedule", f"/v1/apps/{app_id}/appAvailabilityV2"):
+            found = api("GET", path, ok_missing=True)
+            print("INFO", path, json.dumps(found)[:600] if found else "none")
+    step("Inspect", inspect)
 
     print("\nSummary")
     for name, done in results.items():

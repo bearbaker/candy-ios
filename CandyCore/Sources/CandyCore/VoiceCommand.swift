@@ -90,21 +90,30 @@ extension CallScript {
     private static let blanks = try! NSRegularExpression(pattern: #"\s+"#)
 
     /// The whole reply as plain speech: no code, no markdown, at most `limit` characters.
-    static func readable(_ reply: String, limit: Int = 900) -> String {
+    static func readable(_ reply: String, limit: Int = 900, hindi: Bool = false) -> String {
         var text = reply
-        for (regex, template) in [(codeFence, " (code on screen) "), (inlineTicks, " "), (sayPrefix, ""), (marks, ""), (blanks, " ")] {
+        for (regex, template) in [(codeFence, hindi ? " (code स्क्रीन पर है) " : " (code on screen) "), (inlineTicks, " "), (sayPrefix, ""), (marks, ""), (blanks, " ")] {
             text = regex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: template)
         }
         text = text.trimmed()
-        if text.isEmpty { return "There's nothing to read yet." }
+        if text.isEmpty { return hindi ? "अभी पढ़ने को कुछ नहीं है।" : "There's nothing to read yet." }
         return shorten(text, to: limit)
     }
 
     /// One spoken line for a permission request, ending with the question.
-    static func permissionQuestion(_ request: PermissionRequest) -> String {
+    static func permissionQuestion(_ request: PermissionRequest, hindi: Bool = false) -> String {
         let what: String
         if let message = request.message?.nonBlank {
             what = message
+        } else if hindi {
+            let raw = request.resources.first ?? ""
+            let target = fileName(raw)
+            switch request.action.lowercased() {
+            case "bash", "shell": what = raw.isEmpty ? "Agent एक command चलाना चाहता है।" : "Agent ये command चलाना चाहता है: \(raw)"
+            case "edit", "write", "patch": what = target.isEmpty ? "Agent एक file बदलना चाहता है।" : "Agent \(target) edit करना चाहता है।"
+            case "webfetch", "fetch": what = "Agent एक web page खोलना चाहता है।"
+            default: what = target.isEmpty ? "Agent को \(request.action) की permission चाहिए।" : "Agent को \(target) पर \(request.action) की permission चाहिए।"
+            }
         } else {
             let raw = request.resources.first ?? ""
             let target = fileName(raw)
@@ -115,11 +124,12 @@ extension CallScript {
             default: what = target.isEmpty ? "I need permission to \(request.action)." : "I need permission to \(request.action) \(target)."
             }
         }
-        return shorten(what, to: 160) + " Should I go ahead? Say yes or no."
+        return shorten(what, to: 160) + (hindi ? " आगे बढ़ें? हाँ या ना बोलिए।" : " Should I go ahead? Say yes or no.")
     }
 
     /// What the agent is doing right now, from the newest tool call of the reply.
-    static func status(_ reply: ChatMessage?, working: Bool) -> String {
+    static func status(_ reply: ChatMessage?, working: Bool, hindi: Bool = false) -> String {
+        if hindi { return hindiStatus(reply, working: working) }
         guard working else { return "I'm not working on anything right now." }
         guard let tool = reply?.tools.last else { return "I'm thinking about it." }
         let input = tool.input.flatMap { JSON.object($0) }
@@ -133,7 +143,27 @@ extension CallScript {
         case "webfetch", "websearch": return "Looking something up online."
         case "task": return "Working on a sub-task."
         case "todowrite", "todoread": return "Planning the steps."
+        case "question": return "Waiting for your answer to a question."
         default: return "Using \(tool.name)."
+        }
+    }
+
+    private static func hindiStatus(_ reply: ChatMessage?, working: Bool) -> String {
+        guard working else { return CallLine.notWorking.text(hindi: true) }
+        guard let tool = reply?.tools.last else { return "Agent अभी सोच रहा है।" }
+        let input = tool.input.flatMap { JSON.object($0) }
+        let file = (input?.str("filePath") ?? input?.str("path")).map(fileName)
+        switch tool.name.lowercased() {
+        case "bash", "shell": return "Agent एक command चला रहा है।"
+        case "edit", "patch", "multiedit": return file.map { "Agent \($0) edit कर रहा है।" } ?? "Agent एक file edit कर रहा है।"
+        case "write": return file.map { "Agent \($0) लिख रहा है।" } ?? "Agent एक file लिख रहा है।"
+        case "read": return file.map { "Agent \($0) पढ़ रहा है।" } ?? "Agent files पढ़ रहा है।"
+        case "grep", "glob", "list", "find": return "Agent code में ढूँढ रहा है।"
+        case "webfetch", "websearch": return "Agent online कुछ देख रहा है।"
+        case "task": return "Agent एक sub-task पर काम कर रहा है।"
+        case "todowrite", "todoread": return "Agent steps plan कर रहा है।"
+        case "question": return "Agent आपसे एक सवाल पूछ रहा है।"
+        default: return "Agent \(tool.name) इस्तेमाल कर रहा है।"
         }
     }
 

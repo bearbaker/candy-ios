@@ -335,7 +335,7 @@ final class CallVoiceTests: XCTestCase {
     }
 
     func testVoiceChoice() {
-        XCTAssertEqual(CallVoice.resolve(saved: nil, hasKey: false), .apple)
+        XCTAssertEqual(CallVoice.resolve(saved: nil, hasKey: false), .sarvamHinglish)
         XCTAssertEqual(CallVoice.resolve(saved: nil, hasKey: true), .sarvamHinglish)
         XCTAssertEqual(CallVoice.resolve(saved: "sarvam-hi", hasKey: false), .sarvamHindi)
         XCTAssertEqual(CallVoice.sarvamHindi.effective(hasKey: false), .apple)
@@ -533,5 +533,136 @@ final class CandyVoiceAPITests: XCTestCase {
         XCTAssertEqual(CandyVoiceAPI.friendlyError(status: nil, closeCode: 4429), CandyVoiceAPI.friendlyError(status: 429))
         XCTAssertEqual(CandyVoiceAPI.friendlyError(status: 403), "Couldn't verify this iPhone for Candy's free voice.")
         XCTAssertEqual(CandyVoiceAPI.friendlyError(status: nil), "Candy's voice service isn't reachable right now.")
+    }
+}
+
+final class QuestionTests: XCTestCase {
+    private func field(_ labels: [String], kind: AgentQuestion.Kind = .pick, custom: Bool = true) -> AgentQuestion.Field {
+        AgentQuestion.Field(key: "q0", title: "Store", text: "Which state library?", kind: kind,
+                            options: labels.map { AgentQuestion.Option(value: $0, label: $0, detail: nil) }, custom: custom)
+    }
+
+    func testMapsQuestionForms() throws {
+        let json = #"{"data":[{"id":"frm_1","sessionID":"ses_1","title":"Questions","metadata":{"kind":"question"},"fields":[{"key":"q0","title":"Store","description":"Which state library?","type":"string","options":[{"value":"Zustand (Recommended)","label":"Zustand (Recommended)","description":"Small"},{"value":"Redux","label":"Redux"}],"custom":true},{"key":"q1","description":"Which pages?","type":"multiselect","options":[{"value":"Cart","label":"Cart"}]},{"key":"q2","type":"external","url":"https://example.com"},{"key":"q3","type":"boolean","title":"Tests?"}]}]}"#
+        let questions = Mappers.questions(try XCTUnwrap(JSON.object(json)))
+        XCTAssertEqual(questions.count, 1)
+        let q = try XCTUnwrap(questions.first)
+        XCTAssertEqual(q.id, "frm_1")
+        XCTAssertEqual(q.sessionID, "ses_1")
+        XCTAssertEqual(q.fields.map { $0.key }, ["q0", "q1", "q3"])
+        XCTAssertEqual(q.fields[0].kind, .pick)
+        XCTAssertTrue(q.fields[0].custom)
+        XCTAssertEqual(q.fields[1].kind, .pickMany)
+        XCTAssertFalse(q.fields[1].custom)
+        XCTAssertEqual(q.fields[2].kind, .yesNo)
+        XCTAssertEqual(q.fields[2].text, "Tests?")
+        XCTAssertEqual(q.fields[0].options[0].plainLabel, "Zustand")
+        XCTAssertTrue(q.fields[0].options[0].recommended)
+        XCTAssertFalse(q.fields[0].options[1].recommended)
+        XCTAssertEqual(q.fields[0].options[0].detail, "Small")
+        XCTAssertTrue(Mappers.questions([:]).isEmpty)
+    }
+
+    func testSpokenPicks() {
+        let f = field(["Zustand (Recommended)", "Redux Toolkit", "Jotai", "Plain React context"])
+        func pick(_ text: String) -> QuestionAnswer.Heard { QuestionAnswer.match(text, for: f) }
+        XCTAssertEqual(pick("2"), .value(.text("Redux Toolkit")))
+        XCTAssertEqual(pick("Option two."), .value(.text("Redux Toolkit")))
+        XCTAssertEqual(pick("the third one"), .value(.text("Jotai")))
+        XCTAssertEqual(pick("doosra wala"), .value(.text("Redux Toolkit")))
+        XCTAssertEqual(pick("चौथा"), .value(.text("Plain React context")))
+        XCTAssertEqual(pick("नंबर ३"), .value(.text("Jotai")))
+        XCTAssertEqual(pick("last one"), .value(.text("Plain React context")))
+        XCTAssertEqual(pick("Redux"), .value(.text("Redux Toolkit")))
+        XCTAssertEqual(pick("let's go with Jotai"), .value(.text("Jotai")))
+        XCTAssertEqual(pick("the recommended one"), .value(.text("Zustand (Recommended)")))
+        XCTAssertEqual(pick("react context"), .value(.text("Plain React context")))
+        XCTAssertEqual(pick("option 7"), .none)
+        XCTAssertEqual(pick("use MobX instead"), .own("use MobX instead"))
+        XCTAssertEqual(QuestionAnswer.match("mobx", for: field(["A", "B"], custom: false)), .none)
+    }
+
+    func testSpokenMultiplePicksAndOtherKinds() {
+        let many = field(["Cart", "Checkout", "Profile"], kind: .pickMany, custom: false)
+        XCTAssertEqual(QuestionAnswer.match("1 and 3", for: many), .value(.list(["Cart", "Profile"])))
+        XCTAssertEqual(QuestionAnswer.match("cart aur profile", for: many), .value(.list(["Cart", "Profile"])))
+        XCTAssertEqual(QuestionAnswer.match("all of them", for: many), .value(.list(["Cart", "Checkout", "Profile"])))
+        XCTAssertEqual(QuestionAnswer.match("sab", for: many), .value(.list(["Cart", "Checkout", "Profile"])))
+        XCTAssertEqual(QuestionAnswer.match("checkout", for: many), .value(.list(["Checkout"])))
+
+        let yesNo = AgentQuestion.Field(key: "q", title: nil, text: "Add tests?", kind: .yesNo, options: [], custom: false)
+        XCTAssertEqual(QuestionAnswer.match("haan", for: yesNo), .value(.flag(true)))
+        XCTAssertEqual(QuestionAnswer.match("no thanks", for: yesNo), .value(.flag(false)))
+        XCTAssertEqual(QuestionAnswer.match("maybe", for: yesNo), .none)
+        let number = AgentQuestion.Field(key: "q", title: nil, text: "How many?", kind: .number, options: [], custom: false)
+        XCTAssertEqual(QuestionAnswer.match("3", for: number), .value(.number(3)))
+        XCTAssertEqual(QuestionAnswer.match("teen", for: number), .value(.number(3)))
+        let text = AgentQuestion.Field(key: "q", title: nil, text: "Name?", kind: .text, options: [], custom: false)
+        XCTAssertEqual(QuestionAnswer.match(" Sweet Shop ", for: text), .value(.text("Sweet Shop")))
+
+        XCTAssertTrue(QuestionAnswer.isSkip("Skip it."))
+        XCTAssertTrue(QuestionAnswer.isSkip("रहने दो"))
+        XCTAssertFalse(QuestionAnswer.isSkip("skip the tests and ship"))
+    }
+
+    func testReplyBody() throws {
+        let body = QuestionValue.reply(["q0": .text("Redux"), "q1": .list(["Cart"]), "q2": .flag(true), "q3": .number(2)])
+        let answer = try XCTUnwrap(body["answer"] as? JSONObject)
+        XCTAssertEqual(answer["q0"] as? String, "Redux")
+        XCTAssertEqual(answer["q1"] as? [String], ["Cart"])
+        XCTAssertEqual(answer["q2"] as? Bool, true)
+        XCTAssertEqual(answer["q3"] as? Int, 2)
+    }
+
+    func testReadingQuestionsAloud() {
+        let f = field(["Zustand (Recommended)", "Redux"])
+        XCTAssertEqual(CallScript.question(f, number: 1, of: 1, hindi: false),
+                       "Which state library? Option 1: Zustand, recommended. Option 2: Redux. Say a number, or your own answer.")
+        XCTAssertEqual(CallScript.question(f, number: 2, of: 3, hindi: true),
+                       "सवाल 2, कुल 3 में से। Which state library? ऑप्शन 1: Zustand, recommended। ऑप्शन 2: Redux। नंबर बोलिए, या अपना जवाब।")
+        XCTAssertEqual(f.describe(.text("Zustand (Recommended)")), "Zustand")
+        let many = field((1...10).map { "Page \($0)" }, kind: .pickMany, custom: false)
+        XCTAssertTrue(CallScript.question(many, number: 1, of: 1, hindi: false)
+            .hasSuffix("Option 8: Page 8. 2 more on the screen. Say one or more numbers."))
+    }
+}
+
+final class CallLanguageTests: XCTestCase {
+    func testHindiLines() {
+        XCTAssertEqual(CallLine.stopped.text(hindi: false), "Stopped.")
+        XCTAssertEqual(CallLine.stopped.text(hindi: true), "रोक दिया।")
+        XCTAssertEqual(CallLine.didntCatch(options: 4).text(hindi: false), "Sorry, I didn't catch that. Say a number from 1 to 4.")
+        XCTAssertEqual(CallLine.answered("Redux").text(hindi: true), "ठीक है, Redux।")
+        XCTAssertTrue(CallVoice.sarvamHinglish.speaksHindi)
+        XCTAssertTrue(CallVoice.sarvamHindi.speaksHindi)
+        XCTAssertFalse(CallVoice.apple.speaksHindi)
+        XCTAssertFalse(CallVoice.sarvamEnglish.speaksHindi)
+        XCTAssertEqual(CallVoice.sarvamHindi.sayLanguage, .hindi)
+        XCTAssertEqual(CallVoice.sarvamHinglishMale.sayLanguage, .hinglish)
+        XCTAssertEqual(CallVoice.sarvamEnglish.sayLanguage, .english)
+    }
+
+    func testPromptsAskForTheRightLanguage() {
+        let hindi = CallScript.prompt("login theek karo", language: .hindi)
+        XCTAssertEqual(CallScript.heardText(hindi), "login theek karo")
+        XCTAssertTrue(hindi.contains("natural Hindi"))
+        XCTAssertTrue(CallScript.prompt("theek karo", language: .hinglish).contains("Hindi or Hinglish if I spoke Hindi"))
+        XCTAssertFalse(CallScript.prompt("fix it", language: .english).contains("Devanagari"))
+        XCTAssertTrue(CallScript.prompt("fix it").contains("question tool"))
+    }
+
+    func testHindiSummaries() {
+        let bash = PermissionRequest(id: "p", sessionID: "s", action: "bash", resources: ["npm install"], message: nil)
+        XCTAssertEqual(CallScript.permissionQuestion(bash, hindi: true), "Agent ये command चलाना चाहता है: npm install आगे बढ़ें? हाँ या ना बोलिए।")
+        XCTAssertEqual(CallScript.status(nil, working: true, hindi: true), "Agent अभी सोच रहा है।")
+        XCTAssertEqual(CallScript.status(nil, working: false, hindi: true), "अभी कोई काम नहीं चल रहा।")
+        XCTAssertEqual(CallScript.summary("काम हो गया। लॉगिन ठीक है। और भी।"), "काम हो गया। लॉगिन ठीक है।")
+    }
+
+    func testClosingLineFallsBackToTheReply() {
+        XCTAssertEqual(CallScript.closingLine("SAY: Checking.\n\nI fixed the login form. It validates emails now. Also more.", opened: "Checking."),
+                       "I fixed the login form. It validates emails now.")
+        XCTAssertNil(CallScript.closingLine("SAY: Checking.\n\n```\ncode\n```", opened: "Checking."))
+        XCTAssertNil(CallScript.closingLine("SAY: Checking.", opened: "Checking."))
     }
 }

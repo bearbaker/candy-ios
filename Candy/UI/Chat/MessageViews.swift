@@ -248,6 +248,207 @@ struct PermissionCard: View {
     }
 }
 
+/// A question from the agent (OpenCode's question tool) with its options as buttons.
+/// One question with one pick is sent as soon as you tap an option; otherwise "Send" sends them all.
+struct QuestionCard: View {
+    let question: AgentQuestion
+    let onAnswer: ([String: QuestionValue]) async -> Bool
+    let onDismiss: () async -> Void
+
+    @State private var picks: [String: [String]] = [:]
+    @State private var typed: [String: String] = [:]
+    @State private var flags: [String: Bool] = [:]
+    @State private var busy = false
+
+    /// A single one-pick question: tapping an option answers it.
+    private var instant: Bool { question.fields.count == 1 && question.fields[0].kind == .pick }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Label(question.fields.count > 1 ? "The agent has \(question.fields.count) questions" : "The agent has a question",
+                      systemImage: "questionmark.bubble")
+                    .font(CandyFont.label)
+                ForEach(question.fields) { field in
+                    fieldView(field)
+                }
+                HStack(spacing: 8) {
+                    if !instant || question.fields[0].custom {
+                        Button("Send") { send(collect()) }
+                            .buttonStyle(PrimaryButtonStyle())
+                            .disabled(busy || collect().count != question.fields.count)
+                    }
+                    Button("Skip") {
+                        busy = true
+                        Task { await onDismiss(); busy = false }
+                    }
+                    .font(CandyFont.label)
+                    .foregroundStyle(Palette.onSurfaceVariant)
+                    .frame(minWidth: 64, minHeight: 48)
+                    .disabled(busy)
+                    if busy { ProgressView().padding(.leading, 4) }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 420)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Palette.surfaceVariant, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private func fieldView(_ field: AgentQuestion.Field) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title = field.title, title != field.text {
+                Text(title.uppercased())
+                    .font(CandyFont.labelSmall)
+                    .foregroundStyle(Palette.onSurfaceVariant)
+            }
+            Text(field.text).font(CandyFont.bodyMedium)
+            switch field.kind {
+            case .pick, .pickMany:
+                if field.kind == .pickMany {
+                    Text("Pick one or more.").font(CandyFont.bodySmall).foregroundStyle(Palette.onSurfaceVariant)
+                }
+                ForEach(Array(field.options.enumerated()), id: \.offset) { index, option in
+                    optionButton(field, option, number: index + 1)
+                }
+                if field.custom {
+                    input(field, placeholder: "Or type your own answer")
+                }
+            case .yesNo:
+                HStack(spacing: 8) {
+                    choice("Yes", selected: flags[field.key] == true) { flags[field.key] = true }
+                    choice("No", selected: flags[field.key] == false) { flags[field.key] = false }
+                }
+            case .number:
+                input(field, placeholder: "Number").keyboardType(.decimalPad)
+            case .text:
+                input(field, placeholder: "Your answer")
+            }
+        }
+    }
+
+    private func optionButton(_ field: AgentQuestion.Field, _ option: AgentQuestion.Option, number: Int) -> some View {
+        let selected = picks[field.key, default: []].contains(option.value)
+        return Button {
+            select(field, option)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Text("\(number)")
+                    .font(CandyFont.labelSmall)
+                    .foregroundStyle(selected ? Palette.onPrimary : Palette.onBackground)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(selected ? Palette.primary : Palette.containerHighest))
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(option.plainLabel)
+                            .font(CandyFont.label)
+                            .foregroundStyle(Palette.onBackground)
+                        if option.recommended {
+                            Text("Recommended")
+                                .font(CandyFont.labelSmall)
+                                .foregroundStyle(Palette.tertiary)
+                        }
+                    }
+                    if let detail = option.detail {
+                        Text(detail)
+                            .font(CandyFont.bodySmall)
+                            .foregroundStyle(Palette.onSurfaceVariant)
+                    }
+                }
+                Spacer(minLength: 0)
+                if field.kind == .pickMany {
+                    Image(systemName: selected ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(selected ? Palette.primary : Palette.onSurfaceVariant)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Palette.primaryContainer : Palette.containerLowest,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    private func choice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(CandyFont.label)
+                .foregroundStyle(selected ? Palette.onPrimary : Palette.onBackground)
+                .frame(minWidth: 72, minHeight: 40)
+                .background(selected ? Palette.primary : Palette.containerLowest,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    private func input(_ field: AgentQuestion.Field, placeholder: String) -> some View {
+        TextField(placeholder, text: Binding(
+            get: { typed[field.key] ?? "" },
+            set: { text in
+                typed[field.key] = text
+                // Typing your own answer replaces a single pick.
+                if field.kind == .pick, !text.trimmed().isEmpty { picks[field.key] = nil }
+            }
+        ), axis: .vertical)
+        .font(CandyFont.body)
+        .padding(10)
+        .background(Palette.containerLowest, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .disabled(busy)
+    }
+
+    private func select(_ field: AgentQuestion.Field, _ option: AgentQuestion.Option) {
+        if field.kind == .pickMany {
+            var list = picks[field.key, default: []]
+            if let index = list.firstIndex(of: option.value) { list.remove(at: index) } else { list.append(option.value) }
+            picks[field.key] = list
+        } else {
+            picks[field.key] = [option.value]
+            typed[field.key] = nil
+            if instant { send([field.key: .text(option.value)]) }
+        }
+    }
+
+    /// The answers given so far, one per answered field.
+    private func collect() -> [String: QuestionValue] {
+        var answers: [String: QuestionValue] = [:]
+        for field in question.fields {
+            let own = (typed[field.key] ?? "").trimmed()
+            switch field.kind {
+            case .pick:
+                if !own.isEmpty { answers[field.key] = .text(own) }
+                else if let pick = picks[field.key]?.first { answers[field.key] = .text(pick) }
+            case .pickMany:
+                var list = picks[field.key] ?? []
+                if !own.isEmpty { list.append(own) }
+                if !list.isEmpty { answers[field.key] = .list(list) }
+            case .yesNo:
+                if let flag = flags[field.key] { answers[field.key] = .flag(flag) }
+            case .number:
+                if let number = Double(own.replacingOccurrences(of: ",", with: ".")) { answers[field.key] = .number(number) }
+            case .text:
+                if !own.isEmpty { answers[field.key] = .text(own) }
+            }
+        }
+        return answers
+    }
+
+    private func send(_ answers: [String: QuestionValue]) {
+        guard !busy, answers.count == question.fields.count else { return }
+        busy = true
+        Task {
+            _ = await onAnswer(answers)
+            busy = false
+        }
+    }
+}
+
 /// A screenshot Candy took directly on the PC: capturing, the picture, or what went wrong.
 struct LocalShotCard: View {
     let shot: LocalShot

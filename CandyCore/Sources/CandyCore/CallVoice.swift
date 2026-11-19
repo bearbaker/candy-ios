@@ -54,10 +54,23 @@ enum CallVoice: String, CaseIterable, Identifiable {
     /// Bulbul pronounces Hindi well only when it is written in Devanagari.
     var wantsDevanagari: Bool { self == .sarvamHindi || self == .sarvamHinglish || self == .sarvamHinglishMale }
 
-    /// The saved choice, or Hinglish when a Sarvam key exists and Apple's voice otherwise.
+    /// Candy's own lines are in Hindi for the Hindi and Hinglish voices.
+    var speaksHindi: Bool { wantsDevanagari }
+
+    /// The language the agent is asked to use in its spoken lines.
+    var sayLanguage: CallScript.SayLanguage {
+        switch self {
+        case .apple, .sarvamEnglish: return .english
+        case .sarvamHindi: return .hindi
+        case .sarvamHinglish, .sarvamHinglishMale: return .hinglish
+        }
+    }
+
+    /// The saved choice, or the Hinglish Sarvam voice.
     static func resolve(saved: String?, hasKey: Bool) -> CallVoice {
         if let saved, let voice = CallVoice(rawValue: saved) { return voice }
-        return hasKey ? .sarvamHinglish : .apple
+        // Sarvam works without a key through Candy's free relay, so Hinglish is the default for everyone.
+        return .sarvamHinglish
     }
 
     /// The voice a call actually uses: Sarvam voices need a key.

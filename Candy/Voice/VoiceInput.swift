@@ -316,7 +316,10 @@ final class CallAudio {
 
     private func speakWithApple(_ text: String) async {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: appleLanguage) ?? AVSpeechSynthesisVoice(language: "en-US")
+        // Hindi in Devanagari needs a Hindi voice, whatever the call voice was.
+        let devanagari = text.unicodeScalars.contains { (0x900...0x97F).contains($0.value) }
+        let language = devanagari ? "hi-IN" : appleLanguage
+        utterance.voice = AVSpeechSynthesisVoice(language: language) ?? AVSpeechSynthesisVoice(language: "en-US")
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         current = utterance
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in

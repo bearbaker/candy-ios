@@ -16,6 +16,11 @@ protocol ChatDataSource: AnyObject {
     func sendPrompt(_ id: String, text: String) async throws
     func interrupt(_ id: String) async throws
     func replyPermission(sessionId: String, requestId: String, decision: String) async throws
+    /// Questions the agent is waiting on (OpenCode's question tool). Empty on servers without them.
+    func questions(_ id: String) async throws -> [AgentQuestion]
+    func replyQuestion(sessionId: String, questionId: String, answers: [String: QuestionValue]) async throws
+    /// Leaves a question unanswered; the agent is told it was skipped and carries on.
+    func dismissQuestion(sessionId: String, questionId: String) async throws
     func events() -> AsyncStream<ServerEvent>
     /// Raw bytes of a file in the project, e.g. a screenshot the agent saved.
     func readFile(directory: String?, path: String) async throws -> Data
@@ -296,6 +301,8 @@ final class DemoBackend: @unchecked Sendable {
 
     func messages(_ id: String) -> [ChatMessage] { locked { messageMap[id] ?? [] } }
     func permissions(_ id: String) -> [PermissionRequest] { locked { permissionMap[id] ?? [] } }
+    /// The demo agent never asks questions.
+    func questions(_ id: String) -> [AgentQuestion] { [] }
     func projects() -> [Project] { DemoData.projects() }
     func agents() -> [AgentInfo] { DemoData.agents() }
     func models() -> [ModelInfo] { DemoData.models() }

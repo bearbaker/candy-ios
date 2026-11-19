@@ -114,6 +114,28 @@ final class OpenCodeRepository: ChatDataSource {
                                   body: ["decision": decision])
     }
 
+    func questions(_ id: String) async throws -> [AgentQuestion] {
+        if isDemo { return demo.questions(id) }
+        do {
+            return Mappers.questions(try await client.object("GET", "api/session/\(Net.segment(id))/form"))
+        } catch let error as HTTPStatusError where error.code == 404 || error.code == 405 {
+            return [] // An OpenCode version without forms.
+        }
+    }
+
+    func replyQuestion(sessionId: String, questionId: String, answers: [String: QuestionValue]) async throws {
+        if isDemo { return }
+        _ = try await client.data("POST", "api/session/\(Net.segment(sessionId))/form/\(Net.segment(questionId))/reply",
+                                  body: QuestionValue.reply(answers))
+    }
+
+    func dismissQuestion(sessionId: String, questionId: String) async throws {
+        if isDemo { return }
+        // With a message the agent carries on with its own choice instead of stopping.
+        _ = try await client.data("DELETE", "api/session/\(Net.segment(sessionId))/form/\(Net.segment(questionId))",
+                                  query: [URLQueryItem(name: "message", value: "The user skipped this question. Use your best judgement and continue.")])
+    }
+
     func agents() async throws -> [AgentInfo] {
         if isDemo { return demo.agents() }
         return Mappers.agents(try await client.object("GET", "api/agent"))

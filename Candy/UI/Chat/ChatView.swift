@@ -26,6 +26,13 @@ struct ChatView: View {
         VStack(spacing: 0) {
             if let request = model.permissions.first {
                 PermissionCard(request: request) { model.replyPermission($0, $1) }
+            } else if let question = model.questions.first {
+                QuestionCard(
+                    question: question,
+                    onAnswer: { await model.answerQuestion(question.id, $0) },
+                    onDismiss: { await model.dismissQuestion(question.id) }
+                )
+                .id(question.id)
             }
             if let error = model.sendError ?? model.error {
                 ErrorBanner(message: error)

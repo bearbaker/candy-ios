@@ -12,12 +12,28 @@ private extension String {
 enum CallScript {
     private static let marker = "[Candy call] "
     private static let noteStart = "\n\n(I'm on a voice call"
-    private static func note(devanagari: Bool) -> String {
+    /// The language the agent should use in SAY lines, from the call voice.
+    enum SayLanguage { case english, hinglish, hindi }
+
+    private static func note(_ language: SayLanguage) -> String {
         noteStart + " and can't see the screen. Begin your reply with one line \"SAY: ...\": one short sentence " +
             "on what you'll do, or the answer if it's a quick question. If you then do any work, finish with a last line " +
             "\"SAY: ...\": one or two short sentences on the result. No code or file paths in SAY lines." +
-            (devanagari ? " In SAY lines write Hindi words in Devanagari and English words in English letters." : "") +
+            languageRule(language) +
+            " If you need me to choose between options, ask with the question tool and keep the options short." +
             " Otherwise reply normally.)"
+    }
+
+    private static func languageRule(_ language: SayLanguage) -> String {
+        switch language {
+        case .english:
+            return ""
+        case .hinglish:
+            return " Write SAY lines in the language I used: Hindi or Hinglish if I spoke Hindi, English if I spoke English." +
+                " In SAY lines write Hindi words in Devanagari and English words in English letters."
+        case .hindi:
+            return " Write SAY lines in simple, natural Hindi. In SAY lines write Hindi words in Devanagari and technical English words in English letters."
+        }
     }
 
     private static let say = try! NSRegularExpression(pattern: #"(?im)^\s*[*_]*SAY[*_]*\s*:\s*[*_]*\s*(.+?)\s*$"#)
@@ -25,11 +41,15 @@ enum CallScript {
     private static let inlineCode = try! NSRegularExpression(pattern: #"`[^`]*`"#)
     private static let markdown = try! NSRegularExpression(pattern: #"[*_#>]+"#)
     private static let spaces = try! NSRegularExpression(pattern: #"\s+"#)
-    private static let sentenceBreak = try! NSRegularExpression(pattern: #"(?<=[.!?])\s+"#)
+    private static let sentenceBreak = try! NSRegularExpression(pattern: #"(?<=[.!?।])\s+"#)
     private static let maxSpoken = 280
 
+    static func prompt(_ heard: String, language: SayLanguage) -> String {
+        marker + heard.trimmed() + note(language)
+    }
+
     static func prompt(_ heard: String, devanagari: Bool = false) -> String {
-        marker + heard.trimmed() + note(devanagari: devanagari)
+        prompt(heard, language: devanagari ? .hinglish : .english)
     }
 
     /// What the user said, if `userText` is a call turn; nil for normal messages.
@@ -64,13 +84,21 @@ enum CallScript {
     static func closingLine(_ reply: String, opened: String?) -> String? {
         let lines = sayLines(reply)
         guard let opened else { return lines.last ?? spoken(reply) }
-        guard lines.count > 1, let last = lines.last, last != opened else { return nil }
-        return last
+        if lines.count > 1, let last = lines.last, last != opened { return last }
+        // No closing SAY line: read the start of the rest of the reply rather than staying quiet.
+        let rest = say.stringByReplacingMatches(in: reply, range: NSRange(location: 0, length: (reply as NSString).length), withTemplate: "")
+        guard let summary = summary(rest), summary != opened else { return nil }
+        return summary
     }
 
     /// The short line to read aloud: the reply's SAY line, or its first sentences without code.
     static func spoken(_ reply: String) -> String {
         if let first = sayLines(reply).first { return first }
+        return summary(reply) ?? "Done. The details are on the screen."
+    }
+
+    /// The first two sentences of a reply without code or markdown; nil when nothing readable is left.
+    static func summary(_ reply: String) -> String? {
         let stripped = reply
             .replacing(regex: codeBlock, with: " ")
             .replacing(regex: inlineCode, with: " ")
@@ -85,7 +113,7 @@ enum CallScript {
             .joined(separator: " ")
             .replacing(regex: spaces, with: " ")
             .trimmed()
-        if plain.isEmpty { return "Done. The details are on the screen." }
+        if plain.isEmpty { return nil }
 
         // Split after sentence punctuation, keep the first two sentences.
         let pns = plain as NSString

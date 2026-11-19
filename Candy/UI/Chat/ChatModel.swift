@@ -21,6 +21,8 @@ final class ChatModel {
     private(set) var session: Session?
     private(set) var messages: [ChatMessage] = []
     private(set) var permissions: [PermissionRequest] = []
+    /// Questions the agent asked (OpenCode's question tool), oldest first.
+    private(set) var questions: [AgentQuestion] = []
     private(set) var loading = true
     private(set) var sending = false
     private(set) var working = false
@@ -198,7 +200,7 @@ final class ChatModel {
     /// and falls back to asking the agent when that isn't possible.
     /// Returns a short line Call Candy can say.
     @discardableResult
-    func takeScreenshot(_ kind: ShotKind) async -> String {
+    func takeScreenshot(_ kind: ShotKind) async -> CallLine {
         let directory = session?.directory
         let os = DirectShot.detect(directory: directory)
         let path = DirectShot.newPath(kind, os: os)
@@ -209,7 +211,7 @@ final class ChatModel {
         let blockedKey = "shot_blocked:\(kind.tag):\(build)"
         if UserDefaults.standard.bool(forKey: blockedKey) {
             askAgentForScreenshot(kind)
-            return "I asked the agent to take the screenshot."
+            return .shotAskedAgent
         }
         let now = nowMillis()
         let id = "shot-\(now)-\(kind.tag)"
@@ -225,41 +227,40 @@ final class ChatModel {
             case .ok(let url):
                 if let url { UserDefaults.standard.set(url, forKey: urlKey) }
                 setShot(id, .ready(path: path, note: nil))
-                return "The screenshot is in the chat."
+                return .shotReady
             case .black:
-                let note = "It came back black. Your PC may be locked or asleep."
-                setShot(id, .ready(path: path, note: note))
-                return note
+                setShot(id, .ready(path: path, note: CallLine.shotBlack.text(hindi: false)))
+                return .shotBlack
             case .noApp:
                 dropShot(id)
                 askAgentForScreenshot(kind)
-                return "Your app isn't running, so I asked the agent to start it and take the screenshot."
+                return .shotAppNotRunning
             case .noBrowser:
                 dropShot(id)
                 askAgentForScreenshot(kind)
-                return "I asked the agent to take the screenshot."
+                return .shotAskedAgent
             case .blocked:
                 UserDefaults.standard.set(true, forKey: blockedKey)
                 dropShot(id)
                 askAgentForScreenshot(kind)
-                return "Your antivirus blocked the quick screenshot, so I asked the agent to take it."
+                return .shotBlocked
             case .failed(let message):
                 setShot(id, .failed(message))
-                return "The screenshot failed. " + message
+                return .shotFailed(message)
             }
         } catch {
             if Errors.isOffline(error) {
                 setShot(id, .failed("Can't reach your PC."))
-                return "I can't reach your PC."
+                return .pcUnreachable
             }
             if let candy = error as? CandyError {
                 setShot(id, .failed(candy.message))
-                return "The screenshot failed. " + candy.message
+                return .shotFailed(candy.message)
             }
             // Older OpenCode without the shell API, or the command was refused: the agent does it the slow way.
             dropShot(id)
             askAgentForScreenshot(kind)
-            return "I asked the agent to take the screenshot."
+            return .shotAskedAgent
         }
     }
 
@@ -324,6 +325,32 @@ final class ChatModel {
         }
     }
 
+    /// Sends answers to a question. Returns false (and shows the error) when that failed.
+    @discardableResult
+    func answerQuestion(_ id: String, _ answers: [String: QuestionValue]) async -> Bool {
+        do {
+            try await repository.replyQuestion(sessionId: sessionId, questionId: id, answers: answers)
+            questions.removeAll { $0.id == id }
+            refresh()
+            return true
+        } catch {
+            self.error = Errors.friendly(error)
+            refresh()
+            return false
+        }
+    }
+
+    /// Leaves a question unanswered.
+    func dismissQuestion(_ id: String) async {
+        do {
+            try await repository.dismissQuestion(sessionId: sessionId, questionId: id)
+            questions.removeAll { $0.id == id }
+            refresh()
+        } catch {
+            self.error = Errors.friendly(error)
+        }
+    }
+
     // MARK: Call Candy
 
     func startCall() {
@@ -359,10 +386,13 @@ final class ChatModel {
             async let loadedSession = repository.session(sessionId)
             async let loadedMessages = repository.messages(sessionId)
             async let loadedPermissions = repository.permissions(sessionId)
+            async let loadedQuestions = pendingQuestions()
             let (s, m, p) = try await (loadedSession, loadedMessages, loadedPermissions)
+            let q = await loadedQuestions
             session = s
             if m != messages { messages = m }
             if p != permissions { permissions = p }
+            if q != questions { questions = q }
             working = Self.isWorking(m) || sending
             loading = false
             error = nil
@@ -377,6 +407,12 @@ final class ChatModel {
                 self.error = Errors.friendly(error)
             }
         }
+    }
+
+    /// Questions never block the chat from loading: an older server simply has none,
+    /// and a failed check keeps what was there.
+    private func pendingQuestions() async -> [AgentQuestion] {
+        (try? await repository.questions(sessionId)) ?? questions
     }
 
     private func goOffline() {
@@ -437,6 +473,8 @@ final class CandyCall {
     @ObservationIgnored private var doneTalking = false
     @ObservationIgnored private var chimeNext = false
     @ObservationIgnored private var speech: CallVoice = .apple
+    /// Candy's own lines in Hindi (Hindi and Hinglish voices).
+    @ObservationIgnored private var hindi = false
     @ObservationIgnored private var lastSpoken = ""
     /// Something you said while the agent was working; sent as soon as it finishes.
     @ObservationIgnored private var queued: String?
@@ -476,9 +514,10 @@ final class CandyCall {
     private func run() async {
         // Sarvam voices work without a personal key through Candy's free relay (Apple's voice is the fallback).
         speech = voice.callVoice.effective(hasKey: true)
+        hindi = speech.speaksHindi
         audio.begin(voice: speech, sarvamKey: voice.sarvamKey)
         try? await Task.sleep(nanoseconds: 900_000_000) // let a Bluetooth link settle so the greeting isn't clipped
-        await say("Hi, it's Candy. What should we build?")
+        await say(.greeting)
         while !Task.isCancelled {
             if let next = queued {
                 queued = nil
@@ -488,7 +527,13 @@ final class CandyCall {
             guard let text = await listen() else { continue }
             heard = text
             note = nil
-            if let command = VoiceCommand.parse(text, permissionPending: !(chat?.permissions.isEmpty ?? true)) {
+            let command = VoiceCommand.parse(text, permissionPending: !(chat?.permissions.isEmpty ?? true))
+            if command == nil, let form = chat?.questions.first {
+                // A question is still open: what you said is the answer.
+                if await askQuestion(form, firstAnswer: text) == .ended { return }
+                continue
+            }
+            if let command {
                 if await perform(command, duringWork: false) { return }
                 continue
             }
@@ -503,10 +548,10 @@ final class CandyCall {
         note = nil
         let before = Set(chat?.messages.filter { $0.role == .assistant }.map(\.id) ?? [])
         do {
-            try await chat?.sendCallTurn(CallScript.prompt(text, devanagari: speech.wantsDevanagari))
+            try await chat?.sendCallTurn(CallScript.prompt(text, language: speech.sayLanguage))
         } catch {
             if Task.isCancelled { return }
-            await say("Sorry, I couldn't send that. Please try again.")
+            await say(.sendFailed)
             return
         }
         await followReply(before: before)
@@ -519,6 +564,10 @@ final class CandyCall {
         lastSpoken = text
         await audio.speak(text)
         chimeNext = true
+    }
+
+    private func say(_ line: CallLine) async {
+        await say(line.text(hindi: hindi))
     }
 
     private func pause(_ seconds: Double) async -> Bool {
@@ -535,14 +584,14 @@ final class CandyCall {
         case .stop:
             if chat.working {
                 chat.interrupt()
-                await say("Stopped.")
+                await say(.stopped)
             } else {
-                await say("I'm not working on anything right now.")
+                await say(.notWorking)
             }
         case .repeatLast:
-            await say(lastSpoken.isEmpty ? "I haven't said anything yet." : lastSpoken)
+            if lastSpoken.isEmpty { await say(.nothingSaidYet) } else { await say(lastSpoken) }
         case .readFull:
-            await say(CallScript.readable(latest?.text ?? ""))
+            await say(CallScript.readable(latest?.text ?? "", hindi: hindi))
         case .screenshotApp, .screenshotScreen:
             phase = .thinking
             note = "Taking a screenshot…"
@@ -552,25 +601,25 @@ final class CandyCall {
         case .approve, .deny:
             if let request = chat.permissions.first {
                 chat.replyPermission(request.id, command == .approve ? "once" : "reject")
-                await say(command == .approve ? "Okay, going ahead." : "Okay, I told it no.")
+                await say(command == .approve ? CallLine.approved : .denied)
             } else {
-                await say("There's nothing waiting for your approval.")
+                await say(.nothingToApprove)
             }
         case .status:
-            await say(CallScript.status(latest, working: chat.working))
+            await say(CallScript.status(latest, working: chat.working, hindi: hindi))
         case .undo:
             if duringWork {
-                await say("I'm still working. Say stop first, then undo.")
+                await say(.stillWorkingUndo)
             } else {
-                await say("Undo the last change? Say yes or no.")
+                await say(.undoQuestion)
                 if await askYesNo() == true {
                     await sendTurn("Undo the changes you made in your previous reply.")
                 } else {
-                    await say("Okay, keeping it.")
+                    await say(.keeping)
                 }
             }
         case .endCall:
-            await say("Bye!")
+            await say(.bye)
             chat.endCall()
             return true
         }
@@ -583,7 +632,7 @@ final class CandyCall {
             guard let reply = await listen() else { continue }
             heard = reply
             if let answer = VoiceCommand.answer(reply) { return answer }
-            if attempt == 0 { await say("Please say yes or no.") }
+            if attempt == 0 { await say(.sayYesOrNo) }
         }
         return nil
     }
@@ -661,12 +710,13 @@ final class CandyCall {
 
     // MARK: Following the reply
 
-    /// Reads the reply's opening SAY line as soon as it is complete, asks about permissions out loud,
-    /// listens for commands while the agent works, and reads the closing line when it finishes.
+    /// Reads the reply's opening SAY line as soon as it is complete, asks about permissions and questions
+    /// out loud, listens for commands while the agent works, and reads the closing line when it finishes.
     private func followReply(before: Set<String>) async {
         let started = Date()
         var opened: String?
         var asked = Set<String>()
+        var askedQuestions = Set<String>()
         var stopped = false
         chimeNext = true
 
@@ -680,7 +730,7 @@ final class CandyCall {
         }
 
         while !Task.isCancelled {
-            guard let chat else { await say("The chat closed."); return }
+            guard let chat else { await say(.chatClosed); return }
             let replies = newReplies(chat)
             let text = replies.map(\.text).joined(separator: "\n\n")
 
@@ -693,32 +743,43 @@ final class CandyCall {
 
             if let request = chat.permissions.first(where: { !asked.contains($0.id) }) {
                 asked.insert(request.id)
-                await say(CallScript.permissionQuestion(request))
+                await say(CallScript.permissionQuestion(request, hindi: hindi))
                 if let answer = await askYesNo() {
                     if chat.permissions.contains(where: { $0.id == request.id }) {
                         chat.replyPermission(request.id, answer ? "once" : "reject")
                     }
-                    await say(answer ? "Okay, going ahead." : "Okay, I told it no.")
+                    await say(answer ? CallLine.approved : .denied)
                 } else {
-                    await say("I'll wait. You can approve it on the screen.")
+                    await say(.waitForApproval)
                 }
                 if !Task.isCancelled { phase = .thinking }
                 continue
             }
 
-            if chat.permissions.isEmpty && !chat.working {
+            if let form = chat.questions.first(where: { !askedQuestions.contains($0.id) }) {
+                askedQuestions.insert(form.id)
+                switch await askQuestion(form) {
+                case .done: break
+                case .stopped: stopped = true
+                case .ended: return
+                }
+                if !Task.isCancelled { phase = .thinking }
+                continue
+            }
+
+            if chat.permissions.isEmpty && chat.questions.isEmpty && !chat.working {
                 // The server may not have started the turn yet, so an idle chat with no new reply isn't the end.
                 if let last = replies.last, last.finished {
                     if stopped { return }
                     if let error = last.error {
-                        await say("Something went wrong. " + CallScript.spoken(error))
+                        await say(.somethingWrong(CallScript.spoken(error)))
                     } else if let line = CallScript.closingLine(text, opened: opened) {
                         await say(line)
                     }
                     return
                 }
                 if replies.isEmpty && (stopped || Date().timeIntervalSince(started) > Self.noReply) {
-                    if !stopped { await say("I didn't get a reply. Please check the chat.") }
+                    if !stopped { await say(.noReply) }
                     return
                 }
                 _ = await pause(0.25)
@@ -728,20 +789,124 @@ final class CandyCall {
             // The agent is working: listen for commands until something needs attention.
             let spoken = await listen(background: true) {
                 guard let chat = self.chat else { return true }
-                if !chat.working && chat.permissions.isEmpty { return true }
+                if !chat.working && chat.permissions.isEmpty && chat.questions.isEmpty { return true }
                 if chat.permissions.contains(where: { !asked.contains($0.id) }) { return true }
+                if chat.questions.contains(where: { !askedQuestions.contains($0.id) }) { return true }
                 return opened == nil && !stopped && openingReady(chat) != nil
             }
             guard let spoken, !Task.isCancelled else { continue }
             heard = spoken
-            if let command = VoiceCommand.parse(spoken, permissionPending: !chat.permissions.isEmpty) {
+            let command = VoiceCommand.parse(spoken, permissionPending: !chat.permissions.isEmpty)
+            if command == nil, let form = chat.questions.first {
+                // Talking while a question is still open: that's the answer.
+                switch await askQuestion(form, firstAnswer: spoken) {
+                case .done: break
+                case .stopped: stopped = true
+                case .ended: return
+                }
+            } else if let command {
                 if command == .stop { stopped = true }
                 if await perform(command, duringWork: true) { return }
             } else {
                 queued = [queued, spoken].compactMap { $0 }.joined(separator: " ")
-                await say("Got it. I'll send that when I'm done.")
+                await say(.queued)
             }
             if !Task.isCancelled { phase = .thinking }
         }
+    }
+
+    // MARK: Questions
+
+    private enum QuestionResult { case done, stopped, ended }
+    private enum FieldResult { case answer(QuestionValue), skip, stop, end, gone, gaveUp }
+
+    /// Reads a question and its options aloud, takes the spoken answers and sends them.
+    /// `firstAnswer` is something already said for the first field.
+    private func askQuestion(_ form: AgentQuestion, firstAnswer: String? = nil) async -> QuestionResult {
+        var answers: [String: QuestionValue] = [:]
+        var chosen: [String] = []
+        for (index, field) in form.fields.enumerated() {
+            let result = await askField(field, of: form, number: index + 1, firstAnswer: index == 0 ? firstAnswer : nil)
+            switch result {
+            case .answer(let value):
+                answers[field.key] = value
+                chosen.append(field.describe(value))
+            case .skip:
+                await chat?.dismissQuestion(form.id)
+                await say(.questionSkipped)
+                return .done
+            case .stop:
+                _ = await perform(.stop, duringWork: true)
+                return .stopped
+            case .end:
+                _ = await perform(.endCall, duringWork: true)
+                return .ended
+            case .gone:
+                await say(.answeredOnScreen)
+                return .done
+            case .gaveUp:
+                await say(.questionWait)
+                return .done
+            }
+        }
+        guard let chat, chat.questions.contains(where: { $0.id == form.id }) else {
+            await say(.answeredOnScreen)
+            return .done
+        }
+        if await chat.answerQuestion(form.id, answers) {
+            await say(.answered(chosen.joined(separator: ", ")))
+        } else {
+            await say(.somethingWrong(chat.error ?? ""))
+        }
+        return .done
+    }
+
+    private func askField(_ field: AgentQuestion.Field, of form: AgentQuestion, number: Int, firstAnswer: String?) async -> FieldResult {
+        let prompt = CallScript.question(field, number: number, of: form.fields.count, hindi: hindi)
+        func stillOpen() -> Bool { chat?.questions.contains(where: { $0.id == form.id }) == true }
+        var pending = firstAnswer
+        if pending == nil { await say(prompt) }
+        var misses = 0
+        while misses < 3 && !Task.isCancelled {
+            let answer: String
+            if let first = pending {
+                answer = first
+                pending = nil
+            } else {
+                guard let spoken = await listen(abortWhen: { !stillOpen() }) else {
+                    if !stillOpen() { return .gone }
+                    misses += 1
+                    continue
+                }
+                answer = spoken
+            }
+            heard = answer
+            if QuestionAnswer.isSkip(answer) { return .skip }
+            switch VoiceCommand.parse(answer, permissionPending: false) {
+            case .repeatLast?:
+                await say(prompt)
+                continue
+            case .stop?: return .stop
+            case .endCall?: return .end
+            default: break
+            }
+            switch QuestionAnswer.match(answer, for: field) {
+            case .value(let value):
+                return .answer(value)
+            case .own(let text):
+                await say(.confirmOwn(text))
+                if await askYesNo() == true {
+                    return .answer(field.kind == .pickMany ? .list([text]) : .text(text))
+                }
+                await say(prompt)
+            case .none:
+                misses += 1
+                if misses < 3 {
+                    let count = field.kind == .pick || field.kind == .pickMany ? field.options.count : 0
+                    await say(.didntCatch(options: count))
+                }
+            }
+        }
+        return .gaveUp
     }
 }

@@ -264,6 +264,9 @@ final class SarvamSpeaker: @unchecked Sendable {
                 return
             }
             if !state.1 {
+                // The line ended without any sound: let the caller say it with another voice.
+                // (A little grace first: a late "final" from the previous line can arrive early on.)
+                if state.2 && Date().timeIntervalSince(started) > 3 { throw CandyError("Sarvam sent no audio for that line.") }
                 if Date().timeIntervalSince(started) > 8 { throw CandyError("Sarvam took too long to answer.") }
                 continue
             }

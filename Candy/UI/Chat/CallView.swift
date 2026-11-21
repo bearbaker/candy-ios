@@ -65,6 +65,7 @@ struct CallView: View {
     }
 
     private var phaseLabel: String {
+        if call.muted { return "Muted. Unmute on your watch or lock screen" }
         switch call.phase {
         case .connecting: return "Connecting…"
         case .listening: return "Listening… tap when you're done"

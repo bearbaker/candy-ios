@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatView: View {
     @State private var model: ChatModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(AppContainer.self) private var container
     @Environment(\.dismiss) private var dismiss
     @State private var atBottom = true
     @State private var doneSeconds: Int?
@@ -75,14 +76,20 @@ struct ChatView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: model.call == nil)
         .fullScreenCover(item: $zoomed) { ZoomView(image: $0.image) }
-        .onAppear { model.start() }
+        .onAppear {
+            model.start()
+            container.lastChatId = model.sessionId
+            startPendingCall()
+        }
+        .onChange(of: container.pendingCall) { startPendingCall() }
         .onDisappear { model.stop() }
         .onChange(of: model.voice.results[model.voiceOwner]?.id) { model.claimVoiceResult() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 model.voice.stop(owner: model.voiceOwner)
-                // iOS blocks the microphone in the background, so a call can't continue there.
-                model.endCall()
+                // A call running as a system call (CallKit) keeps going when the phone is locked;
+                // without it iOS blocks the microphone in the background.
+                if !(model.call?.inSystemCall ?? false) { model.endCall() }
             }
         }
         .onChange(of: model.working) { was, now in
@@ -99,6 +106,13 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    /// Siri, Shortcuts or Recents asked for a call in this chat.
+    private func startPendingCall() {
+        guard let pending = container.pendingCall, pending.sessionId == model.sessionId else { return }
+        container.pendingCall = nil
+        if model.call == nil { model.startCall() }
     }
 
     @ToolbarContentBuilder

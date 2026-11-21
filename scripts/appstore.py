@@ -260,7 +260,8 @@ def main():
         print("Price set to free")
     results["Price (free)"] = step("Price (free)", price)
 
-    # Availability: every territory, and new ones automatically. Only if not set yet.
+    # Availability: every territory except mainland China (CallKit apps aren't allowed there),
+    # and new ones automatically. Only if not set yet.
     def availability():
         if api("GET", f"/v1/apps/{app_id}/appAvailabilityV2", ok_missing=True):
             print("Availability already set")
@@ -270,7 +271,7 @@ def main():
             page = api("GET", url)
             territories += [t["id"] for t in page["data"]]
             url = page.get("links", {}).get("next")
-        included = [{"type": "territoryAvailabilities", "id": f"${{t{i}}}", "attributes": {"available": True},
+        included = [{"type": "territoryAvailabilities", "id": f"${{t{i}}}", "attributes": {"available": t != "CHN"},
                      "relationships": {"territory": {"data": {"type": "territories", "id": t}}}}
                     for i, t in enumerate(territories)]
         api("POST", "/v2/appAvailabilities", {

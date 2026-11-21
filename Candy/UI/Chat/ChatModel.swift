@@ -468,6 +468,10 @@ final class CandyCall {
     private(set) var talkOver = false
     /// How long the latest turn took, e.g. "Reply in 2.9s: words 0.3s · agent 2.1s · voice 0.5s".
     private(set) var timing: String?
+    /// The call is a system call (CallKit): it shows on watches and keeps going when the phone is locked.
+    private(set) var inSystemCall = false
+    /// Muted from the watch, lock screen or call pill: Candy doesn't listen.
+    private(set) var muted = false
     let audio = CallAudio()
 
     @ObservationIgnored private let voice: VoiceInput
@@ -518,6 +522,10 @@ final class CandyCall {
         task?.cancel()
         task = nil
         voice.cancel(owner: owner)
+        if inSystemCall {
+            inSystemCall = false
+            Task { await CallKitCenter.shared.end() }
+        }
         audio.end()
     }
 
@@ -536,7 +544,14 @@ final class CandyCall {
         hindi = speech.speaksHindi
         // Talking over Candy needs the mic during its speech, with echo cancellation.
         let echoCancel = voice.talkOver ? await Permissions.microphone() : false
-        audio.begin(voice: speech, sarvamKey: voice.sarvamKey, echoCancel: echoCancel)
+        // A system call, so it reaches Bluetooth watches and survives the lock screen.
+        inSystemCall = await CallKitCenter.shared.start(
+            onEnd: { [weak self] in self?.chat?.endCall() },
+            onMute: { [weak self] in self?.setMuted($0) }
+        )
+        if Task.isCancelled { return }
+        if inSystemCall { await CallKitCenter.shared.waitForAudio() }
+        audio.begin(voice: speech, sarvamKey: voice.sarvamKey, echoCancel: echoCancel, systemCall: inSystemCall)
         talkOver = audio.micEngine != nil
         try? await Task.sleep(nanoseconds: 900_000_000) // let a Bluetooth link settle so the greeting isn't clipped
         await say(.greeting)
@@ -589,7 +604,7 @@ final class CandyCall {
         phase = .speaking
         said = text
         lastSpoken = text
-        if interruptible && talkOver && text.count >= Self.talkOverMinLength {
+        if interruptible && talkOver && !muted && text.count >= Self.talkOverMinLength {
             await playListening(over: { text }) { await self.audio.speak(text) }
         } else {
             await audio.speak(text)
@@ -613,7 +628,7 @@ final class CandyCall {
                 return line
             }
         }
-        if talkOver {
+        if talkOver && !muted {
             await playListening(over: { self.said }, play)
         } else {
             await play()
@@ -663,6 +678,11 @@ final class CandyCall {
         if let firstText, let sound { t.voice = sound.timeIntervalSince(firstText) }
         if let turnEndedAt, let sound { t.total = sound.timeIntervalSince(turnEndedAt) }
         timing = t.summary ?? timing
+    }
+
+    private func setMuted(_ value: Bool) {
+        muted = value
+        if value { voice.cancel(owner: owner) }
     }
 
     private func pause(_ seconds: Double) async -> Bool {
@@ -738,6 +758,10 @@ final class CandyCall {
     /// With `background`, Candy listens quietly while the agent works and gives up
     /// as soon as `abortWhen` says there's something else to do (and nobody is talking yet).
     private func listen(background: Bool = false, abortWhen: () -> Bool = { false }) async -> String? {
+        // Muted: don't listen until unmuted.
+        while muted {
+            guard await pause(0.2) else { return nil }
+        }
         // You started talking over Candy: that take is already recording.
         let continuing = bargedIn && voice.status.owner == owner && voice.status.busy
         bargedIn = false
@@ -768,7 +792,7 @@ final class CandyCall {
         var heardSomething = continuing
         var lastActivity = Date()
         while true {
-            guard await pause(0.05) else { voice.cancel(owner: owner); return nil }
+            guard await pause(0.05), !muted else { voice.cancel(owner: owner); return nil }
             if !heardSomething && abortWhen() {
                 voice.cancel(owner: owner)
                 return nil

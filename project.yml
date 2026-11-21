@@ -11,7 +11,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.6"
+    MARKETING_VERSION: "1.0.7"
     CURRENT_PROJECT_VERSION: "1"
     # Put your Apple Developer Team ID here to run on a device from Xcode.
     DEVELOPMENT_TEAM: QLKLMZHH2G
@@ -53,6 +53,12 @@ targets:
         NSSpeechRecognitionUsageDescription: Candy turns your speech into text so you can dictate messages to OpenCode.
         NSCameraUsageDescription: Candy uses the camera to scan the pairing QR code from your computer.
         NSLocalNetworkUsageDescription: Candy connects to OpenCode running on your computer on the same Wi-Fi.
+        # Call Candy keeps talking and listening when the phone is locked (it's a CallKit call).
+        UIBackgroundModes:
+          - audio
+        # Calling Candy again from the Phone app's Recents.
+        NSUserActivityTypes:
+          - INStartCallIntent
         NSAppTransportSecurity:
           # OpenCode on your own computer is usually plain http on the LAN or a VPN.
           NSAllowsArbitraryLoads: true

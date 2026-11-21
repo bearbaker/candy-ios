@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 
 /// Why the project list is open.
@@ -227,6 +228,8 @@ final class SessionsModel {
                 backOnline()
                 sessions = result
                 loading = false
+                // Lets Siri know chat names for "Call Candy about …".
+                CandyShortcuts.updateAppShortcutParameters()
                 if projects.isEmpty { projects = Mappers.projectsFromSessions(result) }
                 if project == nil { project = savedProject(projects) }
             } catch {

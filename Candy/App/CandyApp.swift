@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct CandyApp: App {
-    @State private var container = AppContainer()
+    @State private var container = AppContainer.shared
 
     var body: some Scene {
         WindowGroup {
@@ -10,6 +10,10 @@ struct CandyApp: App {
                 .environment(container)
                 .tint(Palette.primary)
                 .font(CandyFont.body)
+                // Tapping Candy in the Phone app's Recents calls back into your last chat.
+                .onContinueUserActivity("INStartCallIntent") { _ in
+                    container.pendingCall = PendingCall(sessionId: nil)
+                }
         }
     }
 }
@@ -47,6 +51,19 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.25), value: app.settings.isConfigured && !app.pairing)
         .background(Palette.background.ignoresSafeArea())
+        .onChange(of: app.pendingCall, initial: true) { _, call in
+            guard let call, app.settings.isConfigured, !app.pairing else { return }
+            if let id = call.sessionId, path.last == .chat(id) { return }
+            Task {
+                guard let id = try? await app.chatForCall(call.sessionId) else {
+                    app.pendingCall = nil
+                    return
+                }
+                // The chat view starts the call when it sees a pending call for itself.
+                app.pendingCall = PendingCall(sessionId: id, id: call.id)
+                path = [.chat(id)]
+            }
+        }
         .task {
             // App Store screenshots only (see ScreenshotMode).
             guard ScreenshotMode.screen != nil else { return }

@@ -227,6 +227,8 @@ final class CallAudio {
     @ObservationIgnored private var continuation: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var observer: NSObjectProtocol?
     @ObservationIgnored private var earpiece = false
+    /// iOS runs the audio session for a system call (CallKit), so Candy doesn't switch it on or off itself.
+    @ObservationIgnored private var systemCall = false
     /// When the latest line's first sound played (for the call's timing readout).
     @ObservationIgnored private(set) var lastSoundAt: Date?
 
@@ -245,10 +247,14 @@ final class CallAudio {
     }
 
     /// `echoCancel`: play through an engine with the iPhone's echo cancellation, so the call can listen while Candy talks.
-    func begin(voice: CallVoice, sarvamKey: String, echoCancel: Bool = false) {
+    /// `systemCall`: the call is a CallKit call, which has already switched the audio on.
+    func begin(voice: CallVoice, sarvamKey: String, echoCancel: Bool = false, systemCall: Bool = false) {
+        self.systemCall = systemCall
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .defaultToSpeaker])
-        try? session.setActive(true)
+        if !systemCall {
+            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .defaultToSpeaker])
+            try? session.setActive(true)
+        }
         observer = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -276,9 +282,11 @@ final class CallAudio {
         player.shutdown()
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
+        // Back to dictation settings (a system call's audio is switched off by iOS itself).
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
-        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        if !systemCall { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
+        systemCall = false
         UIApplication.shared.isIdleTimerDisabled = false
     }
 

@@ -23,9 +23,8 @@ targets:
     sources:
       - path: Candy
       # Platform-free logic, shared with the CandyCore Swift package (unit-tested with `swift test`).
-      # (Its group is "Shared": Xcode 27 rejects a group named like the folder inside it.)
+      # (No custom group: with one, XcodeGen put the "CandyCore" folder in two groups, which Xcode 27 refuses.)
       - path: CandyCore/Sources/CandyCore
-        group: Shared
     info:
       path: Support/Info.plist
       properties:

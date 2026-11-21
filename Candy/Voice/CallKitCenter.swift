@@ -23,8 +23,7 @@ final class CallKitCenter: NSObject {
     override init() {
         let config = CXProviderConfiguration()
         config.supportsVideo = false
-        config.maximumCallGroups = 1
-        config.maximumCallsPerCallGroup = 1
+        // (No call-group limits: a limit of 1 made iOS refuse calls with "maximum call groups reached".)
         config.supportedHandleTypes = [.generic]
         config.includesCallsInRecents = true
         provider = CXProvider(configuration: config)
@@ -36,6 +35,20 @@ final class CallKitCenter: NSObject {
     /// (watch, lock screen, another call); `onMute` when it's muted there. False if iOS refused.
     func start(onEnd: @escaping () -> Void, onMute: @escaping (Bool) -> Void) async -> Bool {
         if let old = current { await end(old) }
+        if await request(onEnd: onEnd, onMute: onMute) { return true }
+        // A Candy call left over from before (say, the app was closed mid-call) blocks a new one:
+        // end any that iOS still has, then try once more.
+        await endLeftovers()
+        return await request(onEnd: onEnd, onMute: onMute)
+    }
+
+    private func endLeftovers() async {
+        for call in controller.callObserver.calls where !call.hasEnded {
+            try? await controller.request(CXTransaction(action: CXEndCallAction(call: call.uuid)))
+        }
+    }
+
+    private func request(onEnd: @escaping () -> Void, onMute: @escaping (Bool) -> Void) async -> Bool {
         let id = UUID()
         let action = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: "Candy"))
         action.isVideo = false

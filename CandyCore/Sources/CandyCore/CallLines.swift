@@ -11,6 +11,10 @@ enum CallLine: Equatable {
     case somethingWrong(String), noReply, queued
     case shotAskedAgent, shotReady, shotBlack, shotAppNotRunning, shotBlocked, shotFailed(String), pcUnreachable
     case answered(String), confirmOwn(String), didntCatch(options: Int), questionWait, questionSkipped, answeredOnScreen
+    /// A short "okay" right after you finish talking, so the agent's thinking time isn't silence. Cycles through a few.
+    case ack(Int)
+
+    static let ackCount = 4
 
     func text(hindi: Bool) -> String {
         hindi ? hindiText : englishText
@@ -50,6 +54,7 @@ enum CallLine: Equatable {
         case .questionWait: return "I'll wait. You can answer on the screen."
         case .questionSkipped: return "Okay, I skipped the question."
         case .answeredOnScreen: return "Got your answer from the screen."
+        case .ack(let n): return ["Okay.", "Hmm, okay.", "Got it.", "Sure, one sec."][((n % Self.ackCount) + Self.ackCount) % Self.ackCount]
         }
     }
 
@@ -87,6 +92,7 @@ enum CallLine: Equatable {
         case .questionWait: return "ठीक है, आप स्क्रीन पर जवाब दे सकते हैं।"
         case .questionSkipped: return "ठीक है, सवाल छोड़ दिया।"
         case .answeredOnScreen: return "स्क्रीन से जवाब मिल गया।"
+        case .ack(let n): return ["ठीक है।", "हम्म, ठीक है।", "अच्छा।", "एक सेकंड।"][((n % Self.ackCount) + Self.ackCount) % Self.ackCount]
         }
     }
 }
@@ -125,5 +131,33 @@ extension CallScript {
         case .text: parts.append(hindi ? "अपना जवाब बोलिए।" : "Say your answer.")
         }
         return parts.joined(separator: " ")
+    }
+}
+
+// MARK: - Call timing
+
+/// How long one call turn took, for the small readout on the call screen.
+struct CallTiming: Equatable {
+    /// You stopped talking → your words were ready.
+    var transcript: TimeInterval?
+    /// Your words were sent → the agent's first spoken line started arriving.
+    var agent: TimeInterval?
+    /// The line was handed to the voice → its first sound.
+    var voice: TimeInterval?
+    /// You stopped talking → Candy's answer started playing.
+    var total: TimeInterval?
+
+    var summary: String? {
+        var parts: [String] = []
+        if let transcript { parts.append("words \(Self.seconds(transcript))") }
+        if let agent { parts.append("agent \(Self.seconds(agent))") }
+        if let voice { parts.append("voice \(Self.seconds(voice))") }
+        guard !parts.isEmpty else { return nil }
+        let head = total.map { "Reply in \(Self.seconds($0))" }
+        return ([head].compactMap { $0 } + [parts.joined(separator: " · ")]).joined(separator: ": ")
+    }
+
+    static func seconds(_ value: TimeInterval) -> String {
+        String(format: "%.1fs", max(0, value))
     }
 }

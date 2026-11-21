@@ -13,6 +13,8 @@ protocol SpeechEngine: AnyObject {
     func finish() async throws -> String
     /// Stops everything immediately; safe to call more than once.
     func cancel()
+    /// The service heard the end of your turn and everything said so far is transcribed (calls end the turn here).
+    var turnEnded: Bool { get }
 }
 
 enum Permissions {
@@ -33,9 +35,17 @@ enum Permissions {
 }
 
 /// Shared helpers for an `AVAudioEngine` microphone tap.
+/// During a call the tap goes on the call's own audio engine, which plays Candy's voice too:
+/// with voice processing on, that engine cancels Candy's voice out of the mic (so you can talk over it).
 final class MicTap {
-    let engine = AVAudioEngine()
+    let engine: AVAudioEngine
+    private let shared: Bool
     private var running = false
+
+    init(engine: AVAudioEngine? = nil) {
+        self.engine = engine ?? AVAudioEngine()
+        shared = engine != nil
+    }
 
     /// Installs a tap on the input node and starts the engine. `onBuffer` runs on the audio thread.
     func start(_ onBuffer: @escaping (AVAudioPCMBuffer) -> Void) throws {
@@ -46,8 +56,10 @@ final class MicTap {
         }
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in onBuffer(buffer) }
-        engine.prepare()
-        try engine.start()
+        if !engine.isRunning {
+            engine.prepare()
+            try engine.start()
+        }
         running = true
     }
 
@@ -55,7 +67,8 @@ final class MicTap {
         guard running else { return }
         running = false
         engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        // A shared engine keeps playing Candy's voice; only the tap goes.
+        if !shared { engine.stop() }
     }
 
     var inputFormat: AVAudioFormat { engine.inputNode.outputFormat(forBus: 0) }
@@ -75,7 +88,8 @@ final class MicTap {
 final class AppleSpeechEngine: SpeechEngine, @unchecked Sendable {
     private let locale: String
     private let onDeviceOnly: Bool
-    private let mic = MicTap()
+    private let fast: Bool
+    private let mic: MicTap
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
@@ -84,10 +98,15 @@ final class AppleSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var done = false
     private var failure: String?
 
-    init(locale: String, onDeviceOnly: Bool) {
+    /// `fast` (calls): don't wait long for Apple's final pass, the live text is good enough.
+    init(locale: String, onDeviceOnly: Bool, mic: MicTap = MicTap(), fast: Bool = false) {
         self.locale = locale
         self.onDeviceOnly = onDeviceOnly
+        self.mic = mic
+        self.fast = fast
     }
+
+    var turnEnded: Bool { false }
 
     func start(onPartial: @escaping @Sendable (String) -> Void, onLevel: @escaping @Sendable (Float) -> Void) async throws {
         guard await Permissions.speech() else {
@@ -147,9 +166,9 @@ final class AppleSpeechEngine: SpeechEngine, @unchecked Sendable {
         mic.stop()
         lock.withLock { request?.endAudio() }
         // Wait briefly for the final result.
-        for _ in 0..<40 {
+        for _ in 0..<(fast ? 12 : 80) {
             if lock.withLock({ done }) { break }
-            try await Task.sleep(nanoseconds: 100_000_000)
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
         let (text, failure) = lock.withLock { (Dictation.join(committed, latest), self.failure) }
         lock.withLock { task?.cancel(); task = nil; request = nil }
@@ -176,19 +195,35 @@ final class AppleSpeechEngine: SpeechEngine, @unchecked Sendable {
 final class SarvamEngine: SpeechEngine, @unchecked Sendable {
     private let apiKey: String
     private let script: String
-    private let mic = MicTap()
+    private let mic: MicTap
+    private let fast: Bool
+    private let turnSilenceMs: Int?
     private let transcript = SarvamTranscript()
     private let lock = NSLock()
     private var socket: URLSessionWebSocketTask?
     private var converter: AVAudioConverter?
     private var fatal: String?
     private var closed = false
+    /// Sarvam's voice detector says you're mid-sentence.
+    private var userSpeaking = false
+
+    /// Calls ask Sarvam to end a turn after this much silence (unless that was refused once).
+    static let callTurnSilenceMs = 600
+    static let fastTurnsOffKey = "stt_fast_turns_off"
 
     private static let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
 
-    init(apiKey: String, script: String) {
+    /// `fast` (calls): shorter pauses end a turn, and the final text is returned as soon as it's settled.
+    init(apiKey: String, script: String, mic: MicTap = MicTap(), fast: Bool = false) {
         self.apiKey = apiKey.trimmed()
         self.script = script
+        self.mic = mic
+        self.fast = fast
+        turnSilenceMs = fast && !UserDefaults.standard.bool(forKey: Self.fastTurnsOffKey) ? Self.callTurnSilenceMs : nil
+    }
+
+    var turnEnded: Bool {
+        !lock.withLock({ userSpeaking }) && transcript.settled
     }
 
     func start(onPartial: @escaping @Sendable (String) -> Void, onLevel: @escaping @Sendable (Float) -> Void) async throws {
@@ -196,14 +231,14 @@ final class SarvamEngine: SpeechEngine, @unchecked Sendable {
         // With your own key Candy talks to Sarvam directly; without one it uses Candy's free relay.
         var request: URLRequest
         if apiKey.isEmpty {
-            request = try await CandyVoiceSession.shared.request(CandyVoiceAPI.sttURL(script: script))
+            request = try await CandyVoiceSession.shared.request(CandyVoiceAPI.sttURL(script: script, turnSilenceMs: turnSilenceMs))
         } else {
-            request = URLRequest(url: SarvamTranscript.url(script: script))
+            request = URLRequest(url: SarvamTranscript.url(script: script, turnSilenceMs: turnSilenceMs))
             request.setValue(apiKey, forHTTPHeaderField: "api-subscription-key")
         }
         let relayed = apiKey.isEmpty
         let socket = URLSession.shared.webSocketTask(with: request)
-        lock.withLock { self.socket = socket; fatal = nil; closed = false }
+        lock.withLock { self.socket = socket; fatal = nil; closed = false; userSpeaking = false }
         socket.resume()
         receive(socket, relayed: relayed, onPartial: onPartial)
 
@@ -226,6 +261,10 @@ final class SarvamEngine: SpeechEngine, @unchecked Sendable {
                     if !self.closed {
                         let code = (socket.response as? HTTPURLResponse)?.statusCode
                         let close = socket.closeCode.rawValue
+                        // 4000 = a parameter was refused: stop asking for shorter pauses.
+                        if close == 4000 && self.turnSilenceMs != nil {
+                            UserDefaults.standard.set(true, forKey: Self.fastTurnsOffKey)
+                        }
                         if relayed && (code == 429 || close == CandyVoiceAPI.quotaCloseCode) {
                             self.fatal = CandyVoiceAPI.friendlyError(status: 429)
                         } else if self.fatal == nil, self.transcript.text.isEmpty {
@@ -255,10 +294,17 @@ final class SarvamEngine: SpeechEngine, @unchecked Sendable {
                     case "transcript.final":
                         self.transcript.final(json.int("utterance_idx") ?? -1, json.str("text") ?? "")
                         onPartial(self.transcript.text)
+                    case "vad.speech_start":
+                        self.lock.withLock { self.userSpeaking = true }
+                    case "vad.speech_end":
+                        self.lock.withLock { self.userSpeaking = false }
                     case "session.end":
                         self.lock.withLock { self.closed = true }
                     case "error":
                         if (json["is_fatal"] as? Bool) == true {
+                            if json.str("code") == "invalid_request" && self.turnSilenceMs != nil {
+                                UserDefaults.standard.set(true, forKey: Self.fastTurnsOffKey)
+                            }
                             let message = SarvamTranscript.friendlyError(code: json.str("code"), status: json.int("status_code"), message: json.str("message"))
                             self.lock.withLock { self.fatal = message; self.closed = true }
                         }
@@ -295,11 +341,17 @@ final class SarvamEngine: SpeechEngine, @unchecked Sendable {
             if transcript.text.isEmpty { throw CandyError(fatal) }
             return transcript.text
         }
+        // In a call, everything already final means there's nothing left to wait for.
+        if fast && transcript.settled {
+            let text = transcript.text
+            cancel()
+            return text
+        }
         // Ask Sarvam to finalize the last utterance, then wait briefly for it.
         socket?.send(.string(#"{"event":"end"}"#)) { _ in }
-        for _ in 0..<60 {
-            if lock.withLock({ closed }) { break }
-            try await Task.sleep(nanoseconds: 100_000_000)
+        for _ in 0..<(fast ? 50 : 120) {
+            if lock.withLock({ closed }) || (fast && transcript.settled) { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
         let text = transcript.text
         let fatal = lock.withLock { self.fatal }

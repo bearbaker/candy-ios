@@ -11,7 +11,9 @@ enum CandyVoiceAPI {
     static var sessionURL: URL { base.appendingPathComponent("v1/session") }
 
     /// Same query as the direct Sarvam URL, sent to the relay instead.
-    static func sttURL(script: String) -> URL { relay(SarvamTranscript.url(script: script), path: "/v1/stt") }
+    static func sttURL(script: String, turnSilenceMs: Int? = nil) -> URL {
+        relay(SarvamTranscript.url(script: script, turnSilenceMs: turnSilenceMs), path: "/v1/stt")
+    }
     static var ttsURL: URL { relay(SarvamTTS.url, path: "/v1/tts") }
 
     private static func relay(_ upstream: URL, path: String) -> URL {

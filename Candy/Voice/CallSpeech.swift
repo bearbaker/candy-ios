@@ -4,17 +4,23 @@ import Foundation
 /// Plays mono audio as it arrives: Sarvam's streamed speech and the "your turn" tone.
 /// Thread-safe; buffers can be queued from network callbacks.
 final class PCMPlayer: @unchecked Sendable {
-    private let engine = AVAudioEngine()
+    /// Also the call's microphone when voice processing is on (see `MicTap`).
+    let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
     let format: AVAudioFormat
     private let lock = NSLock()
+    private var processing = false
     private var pending = 0
     private var generation = 0
     private var carry: UInt8?
     private var converters: [String: AVAudioConverter] = [:]
 
-    init(sampleRate: Int = SarvamTTS.sampleRate) {
+    /// `voiceProcessing`: the iPhone's echo cancellation, so the mic on this engine doesn't hear Candy's voice.
+    init(sampleRate: Int = SarvamTTS.sampleRate, voiceProcessing: Bool = false) {
         format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(sampleRate), channels: 1, interleaved: false)!
+        if voiceProcessing {
+            processing = (try? engine.inputNode.setVoiceProcessingEnabled(true)) != nil
+        }
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
     }
@@ -24,11 +30,22 @@ final class PCMPlayer: @unchecked Sendable {
         lock.withLock {
             if !engine.isRunning {
                 engine.prepare()
-                try? engine.start()
+                do {
+                    try engine.start()
+                } catch where processing {
+                    // No mic right now: play without echo cancellation.
+                    try? engine.inputNode.setVoiceProcessingEnabled(false)
+                    processing = false
+                    engine.prepare()
+                    try? engine.start()
+                } catch {}
             }
             if engine.isRunning && !node.isPlaying { node.play() }
         }
     }
+
+    /// Echo cancellation is on, so the call can listen while Candy talks.
+    var voiceProcessing: Bool { lock.withLock { processing } }
 
     /// Nothing is left to play.
     var isIdle: Bool { lock.withLock { pending == 0 || !engine.isRunning } }
@@ -148,6 +165,7 @@ final class SarvamSpeaker: @unchecked Sendable {
     private var speaking = false
     private var gotAudio = false
     private var lastAudio = Date.distantPast
+    private var firstAudio: Date?
     private var finished = false
     private var failure: String?
     private var serverRejected = false
@@ -204,20 +222,61 @@ final class SarvamSpeaker: @unchecked Sendable {
         }
     }
 
+    /// When the latest line's first sound arrived.
+    var lastFirstAudio: Date? { lock.withLock { firstAudio } }
+
     /// Speaks one line and returns when it has finished playing (or was stopped).
     /// Throws when Sarvam produced no audio, so the caller can fall back to another voice.
     func speak(_ text: String) async throws {
         do {
-            try await attempt(text)
-        } catch let error as SarvamRejected where lock.withLock({ codec != SarvamTTS.fallbackCodec }) {
-            // Uncompressed output may not be offered on every plan: retry once with MP3.
-            _ = error
-            lock.withLock {
-                codec = SarvamTTS.fallbackCodec
-                socket?.cancel(with: .normalClosure, reason: nil)
-                socket = nil
+            try await attempt { send, _ in send(text) }
+        } catch is SarvamRejected where useFallbackCodec() {
+            try await attempt { send, _ in send(text) }
+        }
+    }
+
+    /// Speaks a line that is still being written, sending it to Sarvam a few words at a time so the
+    /// voice starts before the line is finished. `next` gives the text so far and whether it's complete.
+    /// Returns the whole line.
+    func speakGrowing(_ next: @escaping () async -> (text: String, done: Bool)) async throws -> String {
+        var full = ""
+        do {
+            try await attempt { send, current in
+                var sent = 0
+                let deadline = Date().addingTimeInterval(30)
+                while current() {
+                    let line = await next()
+                    full = line.text
+                    let stable = CallScript.stablePart(line.text, done: line.done)
+                    if stable.count > sent {
+                        send(String(stable.dropFirst(sent)))
+                        sent = stable.count
+                    }
+                    if line.done || Date() > deadline { return }
+                    try await Task.sleep(nanoseconds: 40_000_000)
+                }
             }
-            try await attempt(text)
+        } catch is SarvamRejected where useFallbackCodec() {
+            var line = await next()
+            while !line.done {
+                try await Task.sleep(nanoseconds: 50_000_000)
+                line = await next()
+            }
+            let text = line.text
+            full = text
+            try await attempt { send, _ in send(text) }
+        }
+        return full
+    }
+
+    /// Uncompressed output may not be offered on every plan: switch to MP3 once. False if already switched.
+    private func useFallbackCodec() -> Bool {
+        lock.withLock {
+            guard codec != SarvamTTS.fallbackCodec else { return false }
+            codec = SarvamTTS.fallbackCodec
+            socket?.cancel(with: .normalClosure, reason: nil)
+            socket = nil
+            return true
         }
     }
 
@@ -230,7 +289,9 @@ final class SarvamSpeaker: @unchecked Sendable {
         lock.withLock { relayRequest = request }
     }
 
-    private func attempt(_ text: String) async throws {
+    /// One line: `feed` sends its text (all at once, or piece by piece while `current()` holds),
+    /// then Sarvam is told to finish and this waits until the audio has played.
+    private func attempt(_ feed: (_ send: (String) -> Void, _ current: () -> Bool) async throws -> Void) async throws {
         try await prepare()
         let (myLine, task): (Int, URLSessionWebSocketTask?) = lock.withLock {
             if socket == nil && !closed { openLocked() }
@@ -242,15 +303,22 @@ final class SarvamSpeaker: @unchecked Sendable {
             serverRejected = false
             streamRate = SarvamTTS.sampleRate
             lastAudio = Date()
+            firstAudio = nil
             return (line, socket)
         }
         guard let task else { throw CancellationError() }
+        defer { lock.withLock { if line == myLine { speaking = false } } }
         player.start()
-        task.send(.string(SarvamTTS.text(text))) { _ in }
+        try await feed(
+            { piece in task.send(.string(SarvamTTS.text(piece))) { _ in } },
+            { self.lock.withLock { self.line == myLine } }
+        )
+        guard lock.withLock({ line == myLine }) else { return } // stopped while the text was arriving
         task.send(.string(SarvamTTS.flush)) { _ in }
+        // Count the quiet gap from here: the last words were only just sent.
+        lock.withLock { lastAudio = Date() }
 
         let started = Date()
-        defer { lock.withLock { if line == myLine { speaking = false } } }
         while true {
             try await Task.sleep(nanoseconds: 40_000_000)
             let state = lock.withLock { (line, gotAudio, finished, failure, serverRejected, lastAudio) }
@@ -345,7 +413,11 @@ final class SarvamSpeaker: @unchecked Sendable {
             } else {
                 player.enqueue(encoded: data, fileExtension: type.lowercased().contains("aac") ? "aac" : "mp3")
             }
-            lock.withLock { gotAudio = true; lastAudio = Date() }
+            lock.withLock {
+                gotAudio = true
+                lastAudio = Date()
+                if firstAudio == nil { firstAudio = lastAudio }
+            }
         case .final:
             lock.withLock { if socket === task && speaking { finished = true } }
         case .error(let text):

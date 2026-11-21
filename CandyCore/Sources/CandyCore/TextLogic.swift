@@ -79,6 +79,44 @@ enum CallScript {
         return clip(ns.substring(with: match.range(at: 1)).replacing(regex: markdown, with: "").trimmed()).nonBlank
     }
 
+    private static let sayStart = try! NSRegularExpression(pattern: #"(?im)^[ \t]*[*_]*SAY[*_]*[ \t]*:[ \t]*"#)
+
+    /// The first SAY line while it is still streaming: its text so far (markdown removed) and whether it's complete.
+    /// Nil until "SAY:" has appeared. The text only grows, so it can be read aloud piece by piece.
+    static func growingOpening(_ reply: String, complete: Bool = false) -> (text: String, done: Bool)? {
+        let ns = reply as NSString
+        guard let match = sayStart.firstMatch(in: reply, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        let rest = ns.substring(from: match.range.location + match.range.length)
+        let lineEnd = rest.firstIndex(of: "\n")
+        let line = lineEnd.map { String(rest[..<$0]) } ?? rest
+        var text = String(line.replacing(regex: markdown, with: "").drop(while: { $0.isWhitespace }))
+        var done = complete || lineEnd != nil
+        if done { text = text.trimmed() }
+        if text.count >= maxSpoken {
+            text = clip(text)
+            done = true
+        }
+        return (text, done)
+    }
+
+    /// The part of a growing line that is safe to read now: up to the last space, or all of it when done.
+    static func stablePart(_ text: String, done: Bool) -> String {
+        if done { return text }
+        guard let space = text.lastIndex(where: { $0.isWhitespace }) else { return "" }
+        return String(text[...space])
+    }
+
+    /// Whether what the mic heard while Candy was talking is you talking over it, and not Candy's own voice:
+    /// at least two words that aren't in the line being read, or a plain "stop".
+    static func isBargeIn(_ heard: String, over speaking: String) -> Bool {
+        let words = QuestionAnswer.words(heard)
+        guard !words.isEmpty else { return false }
+        let own = Set(QuestionAnswer.words(speaking))
+        let fresh = words.filter { !own.contains($0) }
+        if fresh.count >= 2 { return true }
+        return !fresh.isEmpty && VoiceCommand.parse(heard, permissionPending: false) == .stop
+    }
+
     /// What to say when the agent finishes. `opened` is the opening line already spoken, if any:
     /// then only a different, final SAY line is read (nil means nothing more to say).
     static func closingLine(_ reply: String, opened: String?) -> String? {
@@ -221,6 +259,12 @@ final class SarvamTranscript: @unchecked Sendable {
         finals.removeAll(); partials.removeAll()
     }
 
+    /// Something was said and every utterance so far is final: nothing is still being transcribed.
+    var settled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !finals.isEmpty && partials.values.allSatisfy { $0.trimmed().isEmpty }
+    }
+
     var text: String {
         lock.lock(); defer { lock.unlock() }
         var all = partials
@@ -237,7 +281,8 @@ final class SarvamTranscript: @unchecked Sendable {
         return "Sarvam speech stopped\(message.map { ": \($0)" } ?? ""). Please try again."
     }
 
-    static func url(script: String) -> URL {
+    /// `turnSilenceMs` shortens how long a pause has to be before Sarvam closes an utterance (default 1000 ms).
+    static func url(script: String, turnSilenceMs: Int? = nil) -> URL {
         var c = URLComponents()
         c.scheme = "wss"
         c.host = "api.sarvam.ai"
@@ -250,6 +295,7 @@ final class SarvamTranscript: @unchecked Sendable {
             URLQueryItem(name: "sample_rate", value: "16000"),
             URLQueryItem(name: "prompt", value: "Dictating a message to a coding assistant: code, bug, function, API, file, commit, GitHub, test, build, error."),
         ]
+        if let turnSilenceMs { c.queryItems?.append(URLQueryItem(name: "silence_duration_ms", value: String(turnSilenceMs))) }
         return c.url!
     }
 

@@ -666,3 +666,69 @@ final class CallLanguageTests: XCTestCase {
         XCTAssertNil(CallScript.closingLine("SAY: Checking.", opened: "Checking."))
     }
 }
+
+final class CallSpeedTests: XCTestCase {
+    func testGrowingOpeningLine() {
+        XCTAssertNil(CallScript.growingOpening("Let me look"))
+        XCTAssertNil(CallScript.growingOpening("SA"))
+        let start = CallScript.growingOpening("SAY:")
+        XCTAssertEqual(start?.text, "")
+        XCTAssertEqual(start?.done, false)
+        let partial = CallScript.growingOpening("SAY: Okay, fixing the log")
+        XCTAssertEqual(partial?.text, "Okay, fixing the log")
+        XCTAssertEqual(partial?.done, false)
+        XCTAssertEqual(CallScript.stablePart("Okay, fixing the log", done: false), "Okay, fixing the ")
+        XCTAssertEqual(CallScript.stablePart("Okay", done: false), "")
+        XCTAssertEqual(CallScript.stablePart("Okay", done: true), "Okay")
+        let whole = CallScript.growingOpening("**SAY:** Okay, fixing it.\nLooking at files")
+        XCTAssertEqual(whole?.text, "Okay, fixing it.")
+        XCTAssertEqual(whole?.done, true)
+        XCTAssertEqual(CallScript.growingOpening("SAY: Okay", complete: true)?.done, true)
+        XCTAssertEqual(CallScript.growingOpening("SAY: ठीक है, देखते हैं")?.text, "ठीक है, देखते हैं")
+    }
+
+    func testTalkingOverCandy() {
+        let line = "I fixed the login form and it works now"
+        XCTAssertFalse(CallScript.isBargeIn("", over: line))
+        XCTAssertFalse(CallScript.isBargeIn("I fixed the login", over: line))
+        XCTAssertFalse(CallScript.isBargeIn("login", over: line))
+        XCTAssertTrue(CallScript.isBargeIn("wait, use redux instead", over: line))
+        XCTAssertTrue(CallScript.isBargeIn("Stop.", over: line))
+        XCTAssertTrue(CallScript.isBargeIn("ruko ruko", over: line))
+    }
+
+    func testSettledTranscript() {
+        let t = SarvamTranscript()
+        XCTAssertFalse(t.settled)
+        t.partial(0, "hel")
+        XCTAssertFalse(t.settled)
+        t.final(0, "hello")
+        XCTAssertTrue(t.settled)
+        t.partial(1, "and")
+        XCTAssertFalse(t.settled)
+        t.final(1, "and more")
+        XCTAssertTrue(t.settled)
+        XCTAssertEqual(t.text, "hello and more")
+    }
+
+    func testFasterTurnsQuery() throws {
+        let fast = try XCTUnwrap(URLComponents(url: SarvamTranscript.url(script: "codemix", turnSilenceMs: 600), resolvingAgainstBaseURL: false))
+        XCTAssertEqual(fast.queryItems?.first { $0.name == "silence_duration_ms" }?.value, "600")
+        let normal = try XCTUnwrap(URLComponents(url: SarvamTranscript.url(script: "codemix"), resolvingAgainstBaseURL: false))
+        XCTAssertNil(normal.queryItems?.first { $0.name == "silence_duration_ms" })
+        let relay = try XCTUnwrap(URLComponents(url: CandyVoiceAPI.sttURL(script: "codemix", turnSilenceMs: 600), resolvingAgainstBaseURL: false))
+        XCTAssertEqual(relay.path, "/v1/stt")
+        XCTAssertEqual(relay.queryItems?.first { $0.name == "silence_duration_ms" }?.value, "600")
+    }
+
+    func testAcksAndTiming() {
+        XCTAssertEqual(CallLine.ack(4).text(hindi: false), "Okay.")
+        XCTAssertEqual(CallLine.ack(1).text(hindi: false), "Hmm, okay.")
+        XCTAssertEqual(CallLine.ack(-1).text(hindi: false), "Sure, one sec.")
+        XCTAssertEqual(CallLine.ack(2).text(hindi: true), "अच्छा।")
+        XCTAssertEqual(CallTiming(transcript: 0.31, agent: 2.04, voice: 0.52, total: 2.9).summary,
+                       "Reply in 2.9s: words 0.3s · agent 2.0s · voice 0.5s")
+        XCTAssertEqual(CallTiming(agent: 1.0).summary, "agent 1.0s")
+        XCTAssertNil(CallTiming().summary)
+    }
+}

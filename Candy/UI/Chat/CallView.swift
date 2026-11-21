@@ -38,6 +38,10 @@ struct CallView: View {
                 if let note = call.note ?? call.audio.issue {
                     Text(note).font(CandyFont.bodySmall).foregroundStyle(Candy.pink)
                 }
+                if let timing = call.timing {
+                    Text(timing).font(CandyFont.labelSmall).foregroundStyle(Candy.callMuted)
+                        .accessibilityLabel("Last reply timing: \(timing)")
+                }
             }
             .multilineTextAlignment(.center)
             .padding(.top, 24)
@@ -65,7 +69,7 @@ struct CallView: View {
         case .connecting: return "Connecting…"
         case .listening: return "Listening… tap when you're done"
         case .thinking: return call.listeningForCommands ? "Candy is working… say “stop” to interrupt" : "Candy is working…"
-        case .speaking: return "Speaking… tap to skip"
+        case .speaking: return call.talkOver ? "Speaking… talk or tap to interrupt" : "Speaking… tap to skip"
         }
     }
 

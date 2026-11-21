@@ -464,6 +464,10 @@ final class CandyCall {
     private(set) var note: String?
     /// The agent is working and Candy is listening for commands ("stop", "what are you doing").
     private(set) var listeningForCommands = false
+    /// You can talk over Candy to interrupt it (echo cancellation is on).
+    private(set) var talkOver = false
+    /// How long the latest turn took, e.g. "Reply in 2.9s: words 0.3s · agent 2.1s · voice 0.5s".
+    private(set) var timing: String?
     let audio = CallAudio()
 
     @ObservationIgnored private let voice: VoiceInput
@@ -478,11 +482,26 @@ final class CandyCall {
     @ObservationIgnored private var lastSpoken = ""
     /// Something you said while the agent was working; sent as soon as it finishes.
     @ObservationIgnored private var queued: String?
+    /// You talked over Candy: that take is still recording and becomes what you say next.
+    @ObservationIgnored private var bargedIn = false
+    @ObservationIgnored private var lineDone = true
+    @ObservationIgnored private var growingText = ""
+    @ObservationIgnored private var acks = 0
+    // Timing of the current turn.
+    @ObservationIgnored private var turnEndedAt: Date?
+    @ObservationIgnored private var transcriptAt: Date?
+    @ObservationIgnored private var sentAt: Date?
 
     private static let speechLevel: Float = 0.45
-    private static let pauseAfterSpeech: TimeInterval = 1.1
+    /// Silence that ends your turn. Sarvam usually ends it sooner with its own voice detection.
+    private static let pauseApple: TimeInterval = 0.8
+    private static let pauseSarvam: TimeInterval = 1.2
     private static let resultTimeout: TimeInterval = 20
     private static let noReply: TimeInterval = 45
+    /// No words from the agent this long after sending: say a short "okay".
+    private static let ackDelay: TimeInterval = 0.7
+    /// Shorter lines aren't worth opening the mic for.
+    private static let talkOverMinLength = 30
 
     init(voice: VoiceInput, owner: String, chat: ChatModel) {
         self.voice = voice
@@ -515,12 +534,17 @@ final class CandyCall {
         // Sarvam voices work without a personal key through Candy's free relay (Apple's voice is the fallback).
         speech = voice.callVoice.effective(hasKey: true)
         hindi = speech.speaksHindi
-        audio.begin(voice: speech, sarvamKey: voice.sarvamKey)
+        // Talking over Candy needs the mic during its speech, with echo cancellation.
+        let echoCancel = voice.talkOver ? await Permissions.microphone() : false
+        audio.begin(voice: speech, sarvamKey: voice.sarvamKey, echoCancel: echoCancel)
+        talkOver = audio.micEngine != nil
         try? await Task.sleep(nanoseconds: 900_000_000) // let a Bluetooth link settle so the greeting isn't clipped
         await say(.greeting)
         while !Task.isCancelled {
             if let next = queued {
                 queued = nil
+                turnEndedAt = nil
+                transcriptAt = nil
                 await sendTurn(next)
                 continue
             }
@@ -547,6 +571,7 @@ final class CandyCall {
         said = ""
         note = nil
         let before = Set(chat?.messages.filter { $0.role == .assistant }.map(\.id) ?? [])
+        sentAt = Date()
         do {
             try await chat?.sendCallTurn(CallScript.prompt(text, language: speech.sayLanguage))
         } catch {
@@ -557,17 +582,87 @@ final class CandyCall {
         await followReply(before: before)
     }
 
-    private func say(_ text: String) async {
+    /// Reads a line. With talk-over on, the mic stays open: if you start talking, Candy stops
+    /// and what you're saying becomes your next turn.
+    private func say(_ text: String, interruptible: Bool = true) async {
         guard !Task.isCancelled, !text.isEmpty else { return }
         phase = .speaking
         said = text
         lastSpoken = text
-        await audio.speak(text)
-        chimeNext = true
+        if interruptible && talkOver && text.count >= Self.talkOverMinLength {
+            await playListening(over: { text }) { await self.audio.speak(text) }
+        } else {
+            await audio.speak(text)
+        }
+        if !bargedIn { chimeNext = true }
     }
 
-    private func say(_ line: CallLine) async {
-        await say(line.text(hindi: hindi))
+    private func say(_ line: CallLine, interruptible: Bool = true) async {
+        await say(line.text(hindi: hindi), interruptible: interruptible)
+    }
+
+    /// Reads the agent's opening line while it is still being written. Returns the whole line.
+    private func sayGrowing(_ next: @escaping @MainActor () -> (text: String, done: Bool)) async -> String {
+        guard !Task.isCancelled else { return "" }
+        phase = .speaking
+        growingText = ""
+        let play: () async -> Void = {
+            self.growingText = await self.audio.speakGrowing {
+                let line = next()
+                self.said = line.text
+                return line
+            }
+        }
+        if talkOver {
+            await playListening(over: { self.said }, play)
+        } else {
+            await play()
+        }
+        lastSpoken = growingText
+        if !bargedIn { chimeNext = true }
+        return growingText
+    }
+
+    /// Plays a line with the mic open. If you talk over it (words that aren't Candy's own), the line stops
+    /// and the take keeps recording for the next `listen()`. Otherwise the take is dropped.
+    private func playListening(over spoken: @escaping () -> String, _ play: @escaping () async -> Void) async {
+        guard !voice.status.busy else { await play(); return }
+        voice.start(owner: owner, call: true, mic: audio.micEngine)
+        lineDone = false
+        let playing = Task { @MainActor in
+            await play()
+            self.lineDone = true
+        }
+        while !lineDone && !Task.isCancelled {
+            if voice.status.owner == owner && CallScript.isBargeIn(voice.partial, over: spoken()) {
+                bargedIn = true
+                audio.stopSpeaking()
+                break
+            }
+            _ = await pause(0.05)
+        }
+        await playing.value
+        if bargedIn {
+            phase = .listening
+            return
+        }
+        voice.cancel(owner: owner)
+        var waited = 0
+        while voice.status.busy && voice.status.owner == owner && waited < 40 {
+            _ = await pause(0.025)
+            waited += 1
+        }
+    }
+
+    /// Fills in the timing readout once the reply's first sound has played.
+    private func noteTiming(firstText: Date?) {
+        let sound = audio.lastSoundAt
+        var t = CallTiming()
+        if let turnEndedAt, let transcriptAt { t.transcript = transcriptAt.timeIntervalSince(turnEndedAt) }
+        if let sentAt, let firstText { t.agent = firstText.timeIntervalSince(sentAt) }
+        if let firstText, let sound { t.voice = sound.timeIntervalSince(firstText) }
+        if let turnEndedAt, let sound { t.total = sound.timeIntervalSince(turnEndedAt) }
+        timing = t.summary ?? timing
     }
 
     private func pause(_ seconds: Double) async -> Bool {
@@ -643,6 +738,9 @@ final class CandyCall {
     /// With `background`, Candy listens quietly while the agent works and gives up
     /// as soon as `abortWhen` says there's something else to do (and nobody is talking yet).
     private func listen(background: Bool = false, abortWhen: () -> Bool = { false }) async -> String? {
+        // You started talking over Candy: that take is already recording.
+        let continuing = bargedIn && voice.status.owner == owner && voice.status.busy
+        bargedIn = false
         if voice.status.busy && voice.status.owner != owner {
             note = "Finish dictating in the chat first."
             _ = await pause(1)
@@ -653,18 +751,24 @@ final class CandyCall {
             listeningForCommands = true
         } else {
             phase = .listening
-            if chimeNext {
-                chimeNext = false
-                await audio.chime()
-            }
         }
         defer { listeningForCommands = false }
-        voice.start(owner: owner)
+        if continuing {
+            chimeNext = false
+        } else {
+            let chime = !background && chimeNext
+            chimeNext = false
+            if chime && !talkOver { await audio.chime() }
+            voice.start(owner: owner, call: true, mic: audio.micEngine)
+            // With echo cancellation the mic doesn't hear the tone, so it can open at the same time.
+            if chime && talkOver { Task { await self.audio.chime() } }
+        }
+        let quietLimit = voice.mode.sarvam ? Self.pauseSarvam : Self.pauseApple
         var lastPartial = ""
-        var heardSomething = false
+        var heardSomething = continuing
         var lastActivity = Date()
         while true {
-            guard await pause(0.1) else { voice.cancel(owner: owner); return nil }
+            guard await pause(0.05) else { voice.cancel(owner: owner); return nil }
             if !heardSomething && abortWhen() {
                 voice.cancel(owner: owner)
                 return nil
@@ -688,8 +792,11 @@ final class CandyCall {
                 heardSomething = true
                 lastActivity = Date()
             }
-            if (heardSomething && Date().timeIntervalSince(lastActivity) > Self.pauseAfterSpeech) || doneTalking { break }
+            // Sarvam heard the end of your sentence and has it all written down.
+            if heardSomething && voice.turnEnded { break }
+            if (heardSomething && Date().timeIntervalSince(lastActivity) > quietLimit) || doneTalking { break }
         }
+        turnEndedAt = Date()
         voice.stop(owner: owner)
         let deadline = Date().addingTimeInterval(Self.resultTimeout)
         while voice.results[owner] == nil {
@@ -701,9 +808,10 @@ final class CandyCall {
                 return nil
             }
             if !status.busy { return nil }
-            _ = await pause(0.1)
+            _ = await pause(0.03)
         }
         guard let result = voice.results[owner] else { return nil }
+        transcriptAt = Date()
         voice.acknowledge(owner: owner, id: result.id)
         return result.text.trimmed().nonBlank
     }
@@ -718,15 +826,18 @@ final class CandyCall {
         var asked = Set<String>()
         var askedQuestions = Set<String>()
         var stopped = false
+        var acked = false
+        var timed = false
         chimeNext = true
 
         func newReplies(_ chat: ChatModel) -> [ChatMessage] {
             chat.messages.filter { $0.role == .assistant && !before.contains($0.id) }
         }
-        func openingReady(_ chat: ChatModel) -> String? {
+        /// The opening SAY line so far, from the first words on.
+        func growing(_ chat: ChatModel) -> (text: String, done: Bool)? {
             let replies = newReplies(chat)
             let moved = replies.contains { !$0.tools.isEmpty || $0.finished }
-            return CallScript.openingLine(replies.map(\.text).joined(separator: "\n\n"), complete: moved)
+            return CallScript.growingOpening(replies.map(\.text).joined(separator: "\n\n"), complete: moved)
         }
 
         while !Task.isCancelled {
@@ -734,10 +845,20 @@ final class CandyCall {
             let replies = newReplies(chat)
             let text = replies.map(\.text).joined(separator: "\n\n")
 
-            if opened == nil, !stopped, let line = openingReady(chat) {
-                opened = line
-                await say(line)
-                if !Task.isCancelled { phase = .thinking }
+            if opened == nil, !stopped, growing(chat) != nil {
+                // Read the opening line while it's still being written.
+                let firstText = Date()
+                let line = await sayGrowing { [weak self] in
+                    guard let chat = self?.chat, let now = growing(chat) else { return (self?.said ?? "", true) }
+                    return now
+                }
+                let whole = newReplies(chat).map(\.text).joined(separator: "\n\n")
+                opened = CallScript.openingLine(whole, complete: true) ?? line
+                if !timed {
+                    timed = true
+                    noteTiming(firstText: firstText)
+                }
+                if !Task.isCancelled && !bargedIn { phase = .thinking }
                 continue
             }
 
@@ -771,11 +892,13 @@ final class CandyCall {
                 // The server may not have started the turn yet, so an idle chat with no new reply isn't the end.
                 if let last = replies.last, last.finished {
                     if stopped { return }
+                    let firstText = Date()
                     if let error = last.error {
                         await say(.somethingWrong(CallScript.spoken(error)))
                     } else if let line = CallScript.closingLine(text, opened: opened) {
                         await say(line)
                     }
+                    if !timed { noteTiming(firstText: firstText) }
                     return
                 }
                 if replies.isEmpty && (stopped || Date().timeIntervalSince(started) > Self.noReply) {
@@ -786,13 +909,26 @@ final class CandyCall {
                 continue
             }
 
+            // Nothing from the agent yet: a short "okay" so the wait isn't silent.
+            if !acked && opened == nil && !stopped && !bargedIn {
+                if Date().timeIntervalSince(started) < Self.ackDelay {
+                    _ = await pause(0.05)
+                    continue
+                }
+                acked = true
+                acks += 1
+                await say(.ack(acks), interruptible: false)
+                if !Task.isCancelled { phase = .thinking }
+                continue
+            }
+
             // The agent is working: listen for commands until something needs attention.
             let spoken = await listen(background: true) {
                 guard let chat = self.chat else { return true }
                 if !chat.working && chat.permissions.isEmpty && chat.questions.isEmpty { return true }
                 if chat.permissions.contains(where: { !asked.contains($0.id) }) { return true }
                 if chat.questions.contains(where: { !askedQuestions.contains($0.id) }) { return true }
-                return opened == nil && !stopped && openingReady(chat) != nil
+                return opened == nil && !stopped && growing(chat) != nil
             }
             guard let spoken, !Task.isCancelled else { continue }
             heard = spoken

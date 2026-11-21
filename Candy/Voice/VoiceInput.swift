@@ -34,6 +34,8 @@ final class VoiceInput {
     /// The voice "Call Candy" reads replies with. Unset means Hinglish with a personal Sarvam key, Apple's voice without.
     private(set) var savedCallVoice: String?
     var callVoice: CallVoice { CallVoice.resolve(saved: savedCallVoice, hasKey: !sarvamKey.isEmpty) }
+    /// Calls keep the mic open while Candy talks, so you can interrupt by talking.
+    private(set) var talkOver: Bool
 
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -41,12 +43,24 @@ final class VoiceInput {
     @ObservationIgnored private var stopRequested = false
     @ObservationIgnored private var discard = false
     @ObservationIgnored private var sequence = 0
+    /// The take belongs to a call: quicker turn ends, and the call's own audio engine as the mic.
+    @ObservationIgnored private var callTake = false
+    @ObservationIgnored private var callMic: AVAudioEngine?
+
+    /// The speech service says you've finished talking (Sarvam's voice detection); the call ends your turn here.
+    var turnEnded: Bool { engine?.turnEnded ?? false }
 
     init() {
         mode = VoiceMode(rawValue: UserDefaults.standard.string(forKey: "voice_mode") ?? "") ?? .appleEnglishIndia
         sarvamKey = Keychain.read("sarvam_key") ?? ""
         sarvamScript = UserDefaults.standard.string(forKey: "sarvam_script") ?? SarvamTranscript.scriptMixed
         savedCallVoice = UserDefaults.standard.string(forKey: "call_voice")
+        talkOver = UserDefaults.standard.object(forKey: "call_talk_over") as? Bool ?? true
+    }
+
+    func setTalkOver(_ value: Bool) {
+        defaults.set(value, forKey: "call_talk_over")
+        talkOver = value
     }
 
     func setCallVoice(_ value: CallVoice) {
@@ -74,8 +88,11 @@ final class VoiceInput {
         sarvamScript = value
     }
 
-    func start(owner: String) {
+    /// `call`: a "Call Candy" take, using `mic` (the call's audio engine) when given.
+    func start(owner: String, call: Bool = false, mic: AVAudioEngine? = nil) {
         guard task == nil, results[owner] == nil else { return }
+        callTake = call
+        callMic = mic
         partial = ""; level = 0; seconds = 0
         stopRequested = false; discard = false
         status = VoiceStatus(phase: .starting, owner: owner)
@@ -109,8 +126,9 @@ final class VoiceInput {
     }
 
     private func makeEngine() -> SpeechEngine {
-        if mode.sarvam { return SarvamEngine(apiKey: sarvamKey, script: sarvamScript) }
-        return AppleSpeechEngine(locale: mode.locale, onDeviceOnly: mode.onDeviceOnly)
+        let mic = MicTap(engine: callMic)
+        if mode.sarvam { return SarvamEngine(apiKey: sarvamKey, script: sarvamScript, mic: mic, fast: callTake) }
+        return AppleSpeechEngine(locale: mode.locale, onDeviceOnly: mode.onDeviceOnly, mic: mic, fast: callTake)
     }
 
     private func run(owner: String) async {
@@ -132,7 +150,7 @@ final class VoiceInput {
             if status.phase == .starting { status = VoiceStatus(phase: .recording, owner: owner) }
             let started = Date()
             while !stopRequested {
-                try await Task.sleep(nanoseconds: 100_000_000)
+                try await Task.sleep(nanoseconds: 30_000_000)
                 seconds = Int(Date().timeIntervalSince(started))
                 if seconds >= maxSeconds { break }
             }
@@ -201,7 +219,7 @@ final class CallAudio {
 
     @ObservationIgnored private let synth = AVSpeechSynthesizer()
     @ObservationIgnored private let delegate = SpeechDelegate()
-    @ObservationIgnored private let player = PCMPlayer()
+    @ObservationIgnored private var player = PCMPlayer()
     @ObservationIgnored private var sarvam: SarvamSpeaker?
     @ObservationIgnored private var sarvamFailures = 0
     @ObservationIgnored private var appleLanguage = "en-IN"
@@ -209,15 +227,25 @@ final class CallAudio {
     @ObservationIgnored private var continuation: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var observer: NSObjectProtocol?
     @ObservationIgnored private var earpiece = false
+    /// When the latest line's first sound played (for the call's timing readout).
+    @ObservationIgnored private(set) var lastSoundAt: Date?
+
+    /// The call's audio engine, to use as the mic while it cancels Candy's own voice. Nil without echo cancellation.
+    var micEngine: AVAudioEngine? { player.voiceProcessing ? player.engine : nil }
 
     init() {
         synth.delegate = delegate
         delegate.onDone = { [weak self] utterance in
             Task { @MainActor in self?.finished(utterance) }
         }
+        delegate.onStart = { [weak self] in
+            let now = Date()
+            Task { @MainActor in self?.lastSoundAt = now }
+        }
     }
 
-    func begin(voice: CallVoice, sarvamKey: String) {
+    /// `echoCancel`: play through an engine with the iPhone's echo cancellation, so the call can listen while Candy talks.
+    func begin(voice: CallVoice, sarvamKey: String, echoCancel: Bool = false) {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .defaultToSpeaker])
         try? session.setActive(true)
@@ -230,6 +258,7 @@ final class CallAudio {
         UIApplication.shared.isIdleTimerDisabled = true
 
         appleLanguage = voice == .sarvamHindi ? "hi-IN" : "en-IN"
+        player = PCMPlayer(voiceProcessing: echoCancel)
         player.start()
         if voice.sarvam {
             // Open the voice connection now, so the first line doesn't wait for it.
@@ -292,26 +321,61 @@ final class CallAudio {
 
     func speak(_ text: String) async {
         stopSpeaking()
+        lastSoundAt = nil
         if let sarvam {
             do {
                 try await sarvam.speak(text)
+                lastSoundAt = sarvam.lastFirstAudio
                 sarvamFailures = 0
                 issue = nil
                 return
             } catch is CancellationError {
                 return
             } catch {
-                sarvamFailures += 1
-                issue = Errors.friendly(error) + " Using Apple's voice."
-                // Two failures in a row: stay with Apple's voice for the rest of the call.
-                if sarvamFailures >= 2 {
-                    sarvam.close()
-                    self.sarvam = nil
-                }
+                sarvamFailed(error)
                 if Task.isCancelled { return }
             }
         }
         await speakWithApple(text)
+    }
+
+    /// Speaks a line that the agent is still writing: Sarvam starts on the first words.
+    /// `next` gives the text so far and whether it's complete. Returns the whole line.
+    func speakGrowing(_ next: @escaping @MainActor () -> (text: String, done: Bool)) async -> String {
+        stopSpeaking()
+        lastSoundAt = nil
+        if let sarvam {
+            do {
+                let text = try await sarvam.speakGrowing { await next() }
+                lastSoundAt = sarvam.lastFirstAudio
+                sarvamFailures = 0
+                issue = nil
+                return text
+            } catch is CancellationError {
+                return next().text
+            } catch {
+                sarvamFailed(error)
+                if Task.isCancelled { return next().text }
+            }
+        }
+        // Apple's voice needs the whole line.
+        var line = next()
+        while !line.done && !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            line = next()
+        }
+        await speakWithApple(line.text)
+        return line.text
+    }
+
+    private func sarvamFailed(_ error: Error) {
+        sarvamFailures += 1
+        issue = Errors.friendly(error) + " Using Apple's voice."
+        // Two failures in a row: stay with Apple's voice for the rest of the call.
+        if sarvamFailures >= 2 {
+            sarvam?.close()
+            sarvam = nil
+        }
     }
 
     private func speakWithApple(_ text: String) async {
@@ -346,6 +410,11 @@ final class CallAudio {
 
 private final class SpeechDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
     var onDone: ((AVSpeechUtterance) -> Void)?
+    var onStart: (() -> Void)?
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        onStart?()
+    }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         onDone?(utterance)

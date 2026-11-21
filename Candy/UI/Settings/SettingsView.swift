@@ -105,6 +105,7 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.navigationLink)
+                Toggle("Interrupt by talking", isOn: Binding(get: { app.voice.talkOver }, set: { app.voice.setTalkOver($0) }))
                 if app.voice.callVoice.sarvam && !app.voice.mode.sarvam {
                     sarvamKeyRows
                 }
@@ -161,6 +162,12 @@ struct SettingsView: View {
     }
 
     private var callFooter: String {
+        callVoiceFooter + (app.voice.talkOver
+            ? " The mic stays on while Candy talks, so you can just start talking to interrupt it."
+            : "")
+    }
+
+    private var callVoiceFooter: String {
         guard app.voice.callVoice.sarvam else { return "Replies are read with Apple's built-in voice." }
         if app.voice.sarvamKey.isEmpty {
             return "Free daily voice through Candy. Add your own Sarvam key (dashboard.sarvam.ai) for unlimited use. Falls back to Apple's voice if Sarvam isn't available."

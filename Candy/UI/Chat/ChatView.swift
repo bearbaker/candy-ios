@@ -112,7 +112,13 @@ struct ChatView: View {
     private func startPendingCall() {
         guard let pending = container.pendingCall, pending.sessionId == model.sessionId else { return }
         container.pendingCall = nil
-        if model.call == nil { model.startCall() }
+        if let moving = container.callHandoff {
+            // A call switching chats: carry it on here.
+            container.callHandoff = nil
+            model.adoptCall(moving)
+        } else if model.call == nil {
+            model.startCall(askChat: pending.askChat)
+        }
     }
 
     @ToolbarContentBuilder

@@ -13,6 +13,8 @@ final class AppContainer {
     /// A call asked for from outside the app (Siri, Shortcuts, the Phone app's Recents).
     /// The home screen opens the chat and the chat starts the call.
     var pendingCall: PendingCall?
+    /// A call moving to another chat ("switch to the cart chat"): the next chat view takes it over.
+    var callHandoff: CandyCall?
 
     /// The one container, also used by Siri and Shortcuts actions (they run inside the app).
     static let shared = AppContainer()
@@ -46,4 +48,6 @@ final class AppContainer {
 struct PendingCall: Equatable {
     var sessionId: String?
     var id = UUID()
+    /// Candy asks which chat to use first (calls from outside the app without a named chat).
+    var askChat = false
 }

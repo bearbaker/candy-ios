@@ -732,3 +732,46 @@ final class CallSpeedTests: XCTestCase {
         XCTAssertNil(CallTiming().summary)
     }
 }
+
+final class ChatSwitchTests: XCTestCase {
+    func testSpokenChatRequests() {
+        XCTAssertEqual(ChatSwitch.parse("Continue."), .stay)
+        XCTAssertEqual(ChatSwitch.parse("isi mein"), .stay)
+        XCTAssertEqual(ChatSwitch.parse("What are my chats?"), .list)
+        XCTAssertEqual(ChatSwitch.parse("meri chats batao"), .list)
+        XCTAssertEqual(ChatSwitch.parse("New chat"), .new(project: nil))
+        XCTAssertEqual(ChatSwitch.parse("Start a new chat in sweet shop"), .new(project: "sweet shop"))
+        XCTAssertEqual(ChatSwitch.parse("sweet shop mein naya chat"), .new(project: "sweet shop"))
+        XCTAssertEqual(ChatSwitch.parse("switch to the cart chat"), .open("cart"))
+        XCTAssertEqual(ChatSwitch.parse("login wali chat kholo"), .open("login"))
+        XCTAssertEqual(ChatSwitch.parse("open the weather app chat"), .open("weather app"))
+        XCTAssertNil(ChatSwitch.parse("open the settings page and add a dark mode button"))
+        XCTAssertNil(ChatSwitch.parse("open the settings page"))
+        XCTAssertNil(ChatSwitch.parse("fix the login bug"))
+    }
+
+    func testPickingChats() {
+        let chats = [
+            ChatChoice(id: "1", title: "Fix login bug", project: "sweet-shop"),
+            ChatChoice(id: "2", title: "Cart page redesign", project: "sweet-shop"),
+            ChatChoice(id: "3", title: "Forecast chart", project: "weather-app"),
+        ]
+        XCTAssertEqual(ChatPicker.match("cart", in: chats)?.id, "2")
+        XCTAssertEqual(ChatPicker.match("the login one", in: chats)?.id, "1")
+        XCTAssertEqual(ChatPicker.match("weather app", in: chats)?.id, "3")
+        XCTAssertEqual(ChatPicker.match("number two", in: chats)?.id, "2")
+        XCTAssertEqual(ChatPicker.match("doosra", in: chats)?.id, "2")
+        XCTAssertEqual(ChatPicker.match("sweet shop", in: chats)?.id, "1")
+        XCTAssertNil(ChatPicker.match("banana", in: chats))
+        XCTAssertEqual(ChatPicker.project("sweet shop mein", in: chats), "sweet-shop")
+        XCTAssertEqual(ChatPicker.project("weather", in: chats), "weather-app")
+        XCTAssertNil(ChatPicker.project("banana", in: chats))
+    }
+
+    func testChatLines() {
+        XCTAssertEqual(CallLine.chatList(["Fix login", "Cart"]).text(hindi: false),
+                       "Your recent chats. 1: Fix login. 2: Cart. Say a number or a name, or new chat.")
+        XCTAssertEqual(CallLine.chooseChat("Fix login").text(hindi: false), "Hi, it's Candy. Continue “Fix login”, or another chat?")
+        XCTAssertEqual(CallLine.switchedChat("Cart").text(hindi: true), "ठीक है, अब “Cart” में। बताइए, क्या करना है?")
+    }
+}

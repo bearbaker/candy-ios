@@ -99,7 +99,11 @@ final class ChatModel {
         refreshes?.finish()
         refreshes = nil
         started = false
-        endCall()
+        if let call, call.handingOver || !call.belongs(to: self) {
+            self.call = nil // the call moved to another chat
+        } else {
+            endCall()
+        }
         persistDraft()
         voice.stop(owner: voiceOwner)
     }
@@ -353,11 +357,18 @@ final class ChatModel {
 
     // MARK: Call Candy
 
-    func startCall() {
+    func startCall(askChat: Bool = false) {
         guard call == nil, !sending else { return }
-        let newCall = CandyCall(voice: voice, owner: voiceOwner + "#call", chat: self)
+        let newCall = CandyCall(voice: voice, owner: voiceOwner + "#call", chat: self, askChat: askChat)
         call = newCall
         newCall.start()
+    }
+
+    /// Takes over a call that switched to this chat.
+    func adoptCall(_ moving: CandyCall) {
+        guard call == nil else { return }
+        call = moving
+        moving.attach(to: self, owner: voiceOwner + "#call")
     }
 
     func endCall() {
@@ -475,7 +486,13 @@ final class CandyCall {
     let audio = CallAudio()
 
     @ObservationIgnored private let voice: VoiceInput
-    @ObservationIgnored private let owner: String
+    @ObservationIgnored private var owner: String
+    /// Asking which chat to use (calls from Siri or Recents).
+    @ObservationIgnored private var askChat: Bool
+    /// Moving to another chat; the chat being left must not end the call.
+    @ObservationIgnored private(set) var handingOver = false
+    /// The chats Candy last read out, so "number two" works.
+    @ObservationIgnored private var listedChats: [ChatChoice] = []
     @ObservationIgnored private weak var chat: ChatModel?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var doneTalking = false
@@ -507,10 +524,21 @@ final class CandyCall {
     /// Shorter lines aren't worth opening the mic for.
     private static let talkOverMinLength = 30
 
-    init(voice: VoiceInput, owner: String, chat: ChatModel) {
+    init(voice: VoiceInput, owner: String, chat: ChatModel, askChat: Bool = false) {
         self.voice = voice
         self.owner = owner
         self.chat = chat
+        self.askChat = askChat
+    }
+
+    func belongs(to chat: ChatModel) -> Bool { self.chat === chat }
+
+    /// Carries on in another chat (see `moveCall`).
+    func attach(to chat: ChatModel, owner: String) {
+        voice.cancel(owner: self.owner)
+        self.chat = chat
+        self.owner = owner
+        handingOver = false
     }
 
     func start() {
@@ -554,7 +582,12 @@ final class CandyCall {
         audio.begin(voice: speech, sarvamKey: voice.sarvamKey, echoCancel: echoCancel, systemCall: inSystemCall)
         talkOver = audio.micEngine != nil
         try? await Task.sleep(nanoseconds: 900_000_000) // let a Bluetooth link settle so the greeting isn't clipped
-        await say(.greeting)
+        var choosing = askChat
+        if askChat {
+            await say(.chooseChat(await chatTitle()))
+        } else {
+            await say(.greeting)
+        }
         while !Task.isCancelled {
             if let next = queued {
                 queued = nil
@@ -566,6 +599,14 @@ final class CandyCall {
             guard let text = await listen() else { continue }
             heard = text
             note = nil
+            // Picking or switching chats: "continue", "new chat in sweet shop", "switch to the cart chat".
+            let wish = ChatSwitch.parse(text)
+            if choosing {
+                choosing = false
+                if await chooseChat(text, wish: wish) { continue }
+            } else if let wish, wish != .stay, await switchChat(wish) {
+                continue
+            }
             let command = VoiceCommand.parse(text, permissionPending: !(chat?.permissions.isEmpty ?? true))
             if command == nil, let form = chat?.questions.first {
                 // A question is still open: what you said is the answer.
@@ -578,6 +619,114 @@ final class CandyCall {
             }
             await sendTurn(text)
         }
+    }
+
+    // MARK: Chats
+
+    /// The current chat's title, once it has loaded.
+    private func chatTitle() async -> String {
+        for _ in 0..<30 where chat?.session == nil {
+            guard await pause(0.1) else { break }
+        }
+        return chat?.session?.title.nonBlank ?? "this chat"
+    }
+
+    /// Your recent chats, newest first.
+    private func recentChats() async -> [(choice: ChatChoice, directory: String?)] {
+        let sessions = (try? await AppContainer.shared.repository.sessions()) ?? []
+        return sessions.map { session in
+            (ChatChoice(id: session.id, title: session.title,
+                        project: session.directory.map { ProjectPaths.folderName($0) } ?? ""), session.directory)
+        }
+    }
+
+    /// The answer to "continue this chat, or another?". False when it was a request for this chat instead.
+    private func chooseChat(_ text: String, wish: ChatSwitch?) async -> Bool {
+        if wish == .stay {
+            await say(.stayInChat(await chatTitle()))
+            return true
+        }
+        if let wish { return await switchChat(wish, insist: true) }
+        // A short answer may just be a chat's name.
+        guard QuestionAnswer.words(text).count <= 6 else { return false }
+        let chats = await recentChats().map { $0.choice }
+        guard let pick = ChatPicker.match(text, in: chats) else { return false }
+        return await moveCall(to: pick)
+    }
+
+    /// Handles a chat request. False when it wasn't about chats after all (it goes to the agent).
+    /// `insist`: Candy asked, so a name that matches nothing gets "couldn't find that chat".
+    private func switchChat(_ wish: ChatSwitch, insist: Bool = false) async -> Bool {
+        switch wish {
+        case .stay:
+            return false
+        case .list:
+            let chats = Array(await recentChats().map { $0.choice }.prefix(5))
+            guard !chats.isEmpty else {
+                await say(.noChats)
+                return true
+            }
+            listedChats = chats
+            await say(.chatList(chats.map(\.title)))
+            guard let reply = await listen() else { return true }
+            heard = reply
+            if let next = ChatSwitch.parse(reply), next != .list, next != .stay {
+                return await switchChat(next, insist: true)
+            }
+            if let pick = ChatPicker.match(reply, in: chats) { return await moveCall(to: pick) }
+            await say(.chatNotFound)
+            return true
+        case .new(let project):
+            let chats = await recentChats()
+            let choices = chats.map { $0.choice }
+            let folder = project.flatMap { ChatPicker.project($0, in: choices) }
+            let directory = folder.flatMap { name in chats.first { $0.choice.project == name }?.directory }
+                ?? chat?.session?.directory
+            do {
+                let session = try await AppContainer.shared.repository.createSession(directory: directory)
+                let name = session.directory.map { ProjectPaths.folderName($0) } ?? "your project"
+                let choice = ChatChoice(id: session.id, title: session.title, project: name)
+                return await moveCall(to: choice, line: .newChat(name))
+            } catch {
+                await say(.somethingWrong(Errors.friendly(error)))
+                return true
+            }
+        case .open(let name):
+            let chats = await recentChats().map { $0.choice }
+            let pick = ChatPicker.match(name, in: listedChats) ?? ChatPicker.match(name, in: chats)
+            guard let pick else {
+                if insist { await say(.chatNotFound) }
+                return insist
+            }
+            return await moveCall(to: pick)
+        }
+    }
+
+    /// Moves the call to another chat: the app opens that chat and it takes the call over.
+    private func moveCall(to target: ChatChoice, line: CallLine? = nil) async -> Bool {
+        if target.id == chat?.sessionId {
+            await say(line ?? .stayInChat(target.title))
+            return true
+        }
+        voice.cancel(owner: owner)
+        handingOver = true
+        let app = AppContainer.shared
+        app.callHandoff = self
+        app.pendingCall = PendingCall(sessionId: target.id)
+        let deadline = Date().addingTimeInterval(6)
+        while handingOver && Date() < deadline {
+            guard await pause(0.1) else { return true }
+        }
+        if handingOver {
+            handingOver = false
+            if app.callHandoff === self { app.callHandoff = nil }
+            await say(.chatNotFound)
+            return true
+        }
+        listedChats = []
+        timing = nil
+        await say(line ?? .switchedChat(target.title))
+        return true
     }
 
     private func sendTurn(_ text: String) async {

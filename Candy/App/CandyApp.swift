@@ -12,7 +12,7 @@ struct CandyApp: App {
                 .font(CandyFont.body)
                 // Tapping Candy in the Phone app's Recents calls back into your last chat.
                 .onContinueUserActivity("INStartCallIntent") { _ in
-                    container.pendingCall = PendingCall(sessionId: nil)
+                    container.pendingCall = PendingCall(sessionId: nil, askChat: true)
                 }
         }
     }
@@ -60,7 +60,7 @@ struct RootView: View {
                     return
                 }
                 // The chat view starts the call when it sees a pending call for itself.
-                app.pendingCall = PendingCall(sessionId: id, id: call.id)
+                app.pendingCall = PendingCall(sessionId: id, id: call.id, askChat: call.askChat)
                 path = [.chat(id)]
             }
         }

@@ -13,6 +13,9 @@ enum CallLine: Equatable {
     case answered(String), confirmOwn(String), didntCatch(options: Int), questionWait, questionSkipped, answeredOnScreen
     /// A short "okay" right after you finish talking, so the agent's thinking time isn't silence. Cycles through a few.
     case ack(Int)
+    // Choosing and switching chats.
+    case chooseChat(String), stayInChat(String), chatList([String]), switchedChat(String), newChat(String)
+    case chatNotFound, noChats
 
     static let ackCount = 4
 
@@ -55,6 +58,15 @@ enum CallLine: Equatable {
         case .questionSkipped: return "Okay, I skipped the question."
         case .answeredOnScreen: return "Got your answer from the screen."
         case .ack(let n): return ["Okay.", "Hmm, okay.", "Got it.", "Sure, one sec."][((n % Self.ackCount) + Self.ackCount) % Self.ackCount]
+        case .chooseChat(let title): return "Hi, it's Candy. Continue “\(title)”, or another chat?"
+        case .stayInChat(let title): return "Okay, continuing “\(title)”. What should we do?"
+        case .chatList(let titles):
+            let items = titles.enumerated().map { "\($0.offset + 1): \($0.element)." }.joined(separator: " ")
+            return "Your recent chats. \(items) Say a number or a name, or new chat."
+        case .switchedChat(let title): return "Okay, now in “\(title)”. What should we do?"
+        case .newChat(let project): return "New chat in \(project). What should we build?"
+        case .chatNotFound: return "I couldn't find that chat. Say a chat name, a number, or new chat."
+        case .noChats: return "There are no other chats yet. Say new chat to start one."
         }
     }
 
@@ -93,6 +105,15 @@ enum CallLine: Equatable {
         case .questionSkipped: return "ठीक है, सवाल छोड़ दिया।"
         case .answeredOnScreen: return "स्क्रीन से जवाब मिल गया।"
         case .ack(let n): return ["ठीक है।", "हम्म, ठीक है।", "अच्छा।", "एक सेकंड।"][((n % Self.ackCount) + Self.ackCount) % Self.ackCount]
+        case .chooseChat(let title): return "हाय, मैं Candy. “\(title)” में ही आगे बढ़ें, या कोई और चैट?"
+        case .stayInChat(let title): return "ठीक है, “\(title)” में ही। बताइए, क्या करना है?"
+        case .chatList(let titles):
+            let items = titles.enumerated().map { "\($0.offset + 1): \($0.element)।" }.joined(separator: " ")
+            return "आपकी हाल की चैट्स। \(items) नंबर या नाम बोलिए, या new chat।"
+        case .switchedChat(let title): return "ठीक है, अब “\(title)” में। बताइए, क्या करना है?"
+        case .newChat(let project): return "\(project) में नई चैट। बताइए, क्या बनाएँ?"
+        case .chatNotFound: return "वो चैट नहीं मिली। चैट का नाम, नंबर या new chat बोलिए।"
+        case .noChats: return "अभी कोई और चैट नहीं है। नई चैट के लिए new chat बोलिए।"
         }
     }
 }

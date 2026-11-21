@@ -56,7 +56,8 @@ struct CallCandyIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         _ = try SiriBridge.connectedApp()
-        AppContainer.shared.pendingCall = PendingCall(sessionId: chat?.id)
+        // Without a named chat, Candy offers your last chat and lets you pick another by voice.
+        AppContainer.shared.pendingCall = PendingCall(sessionId: chat?.id, askChat: chat == nil)
         return .result()
     }
 }

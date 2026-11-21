@@ -53,9 +53,11 @@ targets:
         NSSpeechRecognitionUsageDescription: Candy turns your speech into text so you can dictate messages to OpenCode.
         NSCameraUsageDescription: Candy uses the camera to scan the pairing QR code from your computer.
         NSLocalNetworkUsageDescription: Candy connects to OpenCode running on your computer on the same Wi-Fi.
-        # Call Candy keeps talking and listening when the phone is locked (it's a CallKit call).
+        # Call Candy keeps talking and listening when the phone is locked. CallKit refuses to
+        # start calls ("unentitled") for apps without the voip mode.
         UIBackgroundModes:
           - audio
+          - voip
         # Calling Candy again from the Phone app's Recents.
         NSUserActivityTypes:
           - INStartCallIntent

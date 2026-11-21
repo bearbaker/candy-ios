@@ -17,6 +17,8 @@ final class CallKitCenter: NSObject {
     private(set) var audioActive = false
     private var onEnd: (() -> Void)?
     private var onMute: ((Bool) -> Void)?
+    /// Why the last call couldn't be a system call, for the call screen.
+    private(set) var lastError: String?
 
     override init() {
         let config = CXProviderConfiguration()
@@ -41,6 +43,7 @@ final class CallKitCenter: NSObject {
         audioActive = false
         self.onEnd = onEnd
         self.onMute = onMute
+        lastError = nil
         do {
             try await controller.request(CXTransaction(action: action))
             let update = CXCallUpdate()
@@ -57,6 +60,7 @@ final class CallKitCenter: NSObject {
             current = nil
             self.onEnd = nil
             self.onMute = nil
+            lastError = error.localizedDescription
             return false
         }
     }

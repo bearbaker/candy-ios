@@ -97,12 +97,14 @@ struct CandyShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: CallCandyIntent(),
+            // No "Call Candy": Siri sends "call …" to phone and WhatsApp contacts.
             phrases: [
-                "Call \(.applicationName)",
                 "Talk to \(.applicationName)",
-                "Start a call with \(.applicationName)",
-                "Call \(.applicationName) about \(\.$chat)",
+                "\(.applicationName) call",
+                "Start a \(.applicationName) call",
+                "Open a \(.applicationName) call",
                 "Talk to \(.applicationName) about \(\.$chat)",
+                "Start a \(.applicationName) call about \(\.$chat)",
             ],
             shortTitle: "Call Candy",
             systemImageName: "phone.fill"

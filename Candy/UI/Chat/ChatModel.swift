@@ -578,7 +578,12 @@ final class CandyCall {
             onMute: { [weak self] in self?.setMuted($0) }
         )
         if Task.isCancelled { return }
-        if inSystemCall { await CallKitCenter.shared.waitForAudio() }
+        if inSystemCall {
+            await CallKitCenter.shared.waitForAudio()
+        } else {
+            // Still works in the app, but not on the watch or with the phone locked.
+            note = "Not a phone call this time, so keep Candy open. (\(CallKitCenter.shared.lastError ?? "iOS refused it"))"
+        }
         audio.begin(voice: speech, sarvamKey: voice.sarvamKey, echoCancel: echoCancel, systemCall: inSystemCall)
         talkOver = audio.micEngine != nil
         try? await Task.sleep(nanoseconds: 900_000_000) // let a Bluetooth link settle so the greeting isn't clipped

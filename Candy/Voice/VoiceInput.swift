@@ -231,6 +231,8 @@ final class CallAudio {
     @ObservationIgnored private var systemCall = false
     /// When the latest line's first sound played (for the call's timing readout).
     @ObservationIgnored private(set) var lastSoundAt: Date?
+    /// The audio moved to another device (watch, headset, phone): the call restarts its listening.
+    @ObservationIgnored var onRouteChange: (() -> Void)?
 
     /// The call's audio engine, to use as the mic while it cancels Candy's own voice. Nil without echo cancellation.
     var micEngine: AVAudioEngine? { player.voiceProcessing ? player.engine : nil }
@@ -257,14 +259,23 @@ final class CallAudio {
         }
         observer = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.refreshRoute() }
+        ) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let reason = raw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
+            let moved: Bool = reason.map { [.newDeviceAvailable, .oldDeviceUnavailable, .override].contains($0) } ?? false
+            Task { @MainActor in
+                self?.refreshRoute()
+                if moved { self?.onRouteChange?() }
+            }
         }
         refreshRoute()
         UIApplication.shared.isIdleTimerDisabled = true
 
         appleLanguage = voice == .sarvamHindi ? "hi-IN" : "en-IN"
         player = PCMPlayer(voiceProcessing: echoCancel)
+        player.onConfigurationChange = { [weak self] in
+            Task { @MainActor in self?.onRouteChange?() }
+        }
         player.start()
         if voice.sarvam {
             // Open the voice connection now, so the first line doesn't wait for it.

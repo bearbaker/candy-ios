@@ -585,6 +585,8 @@ final class CandyCall {
             note = "Not a phone call this time, so keep Candy open. (\(CallKitCenter.shared.lastError ?? "iOS refused it"))"
         }
         audio.begin(voice: speech, sarvamKey: voice.sarvamKey, echoCancel: echoCancel, systemCall: inSystemCall)
+        // Switching to the watch (or back) changes the mic: start the current take again on the new one.
+        audio.onRouteChange = { [weak self] in self?.routeChanged() }
         talkOver = audio.micEngine != nil
         try? await Task.sleep(nanoseconds: 900_000_000) // let a Bluetooth link settle so the greeting isn't clipped
         var choosing = askChat
@@ -832,6 +834,10 @@ final class CandyCall {
         if let firstText, let sound { t.voice = sound.timeIntervalSince(firstText) }
         if let turnEndedAt, let sound { t.total = sound.timeIntervalSince(turnEndedAt) }
         timing = t.summary ?? timing
+    }
+
+    private func routeChanged() {
+        if voice.status.owner == owner && voice.status.busy { voice.cancel(owner: owner) }
     }
 
     private func setMuted(_ value: Bool) {

@@ -10,6 +10,10 @@ final class PCMPlayer: @unchecked Sendable {
     let format: AVAudioFormat
     private let lock = NSLock()
     private var processing = false
+    private var changeObserver: NSObjectProtocol?
+    /// The audio route changed (say, to a Bluetooth watch) and the engine was restarted for it.
+    /// Runs on a background thread.
+    var onConfigurationChange: (@Sendable () -> Void)?
     private var pending = 0
     private var generation = 0
     private var carry: UInt8?
@@ -23,6 +27,30 @@ final class PCMPlayer: @unchecked Sendable {
         }
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
+        // A new route (watch, headset, speaker) stops the engine and changes its formats.
+        changeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            self?.restartAfterChange()
+        }
+    }
+
+    deinit {
+        if let changeObserver { NotificationCenter.default.removeObserver(changeObserver) }
+    }
+
+    /// After a route change: drop what was queued (it won't play), remove the mic tap (its format is stale;
+    /// the call starts a new take), and start again on the new route.
+    private func restartAfterChange() {
+        lock.withLock {
+            generation += 1
+            pending = 0
+            carry = nil
+        }
+        node.stop()
+        if voiceProcessing { engine.inputNode.removeTap(onBus: 0) }
+        start()
+        onConfigurationChange?()
     }
 
     /// Starts the engine (again, after a route change stopped it).

@@ -357,6 +357,7 @@ final class CallAudio {
     func speak(_ text: String) async {
         stopSpeaking()
         lastSoundAt = nil
+        player.start()
         if let sarvam {
             do {
                 try await sarvam.speak(text)
@@ -379,6 +380,7 @@ final class CallAudio {
     func speakGrowing(_ next: @escaping @MainActor () -> (text: String, done: Bool)) async -> String {
         stopSpeaking()
         lastSoundAt = nil
+        player.start()
         if let sarvam {
             do {
                 let text = try await sarvam.speakGrowing { await next() }

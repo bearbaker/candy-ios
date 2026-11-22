@@ -49,6 +49,14 @@ final class PCMPlayer: @unchecked Sendable {
         }
         node.stop()
         if voiceProcessing { engine.inputNode.removeTap(onBus: 0) }
+        // The new device (a watch's calling profile) has its own format: connect everything again for it.
+        lock.withLock {
+            engine.stop()
+            engine.disconnectNodeOutput(node)
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+            engine.disconnectNodeOutput(engine.mainMixerNode)
+            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
+        }
         start()
         onConfigurationChange?()
     }
@@ -71,6 +79,9 @@ final class PCMPlayer: @unchecked Sendable {
             if engine.isRunning && !node.isPlaying { node.play() }
         }
     }
+
+    /// The engine is running, so queued audio is actually playing.
+    var isRunning: Bool { lock.withLock { engine.isRunning } }
 
     /// Echo cancellation is on, so the call can listen while Candy talks.
     var voiceProcessing: Bool { lock.withLock { processing } }
@@ -358,6 +369,12 @@ final class SarvamSpeaker: @unchecked Sendable {
                 }
                 await player.waitUntilIdle(timeout: 10)
                 return
+            }
+            // Sound arrived but the audio engine isn't running (it stopped on a device change and
+            // couldn't start again): the line isn't being heard, so let the caller use another voice.
+            if state.1 && !player.isRunning {
+                player.start()
+                if !player.isRunning { throw CandyError("Candy's voice couldn't play on this audio device.") }
             }
             if !state.1 {
                 // The line ended without any sound: let the caller say it with another voice.

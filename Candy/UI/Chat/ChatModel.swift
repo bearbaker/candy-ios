@@ -371,6 +371,11 @@ final class ChatModel {
         moving.attach(to: self, owner: voiceOwner + "#call")
     }
 
+    /// The call moved to another chat: let go of it without hanging up.
+    func releaseCall(_ moving: CandyCall) {
+        if call === moving { call = nil }
+    }
+
     func endCall() {
         call?.end()
         call = nil
@@ -493,6 +498,9 @@ final class CandyCall {
     @ObservationIgnored private(set) var handingOver = false
     /// The chats Candy last read out, so "number two" works.
     @ObservationIgnored private var listedChats: [ChatChoice] = []
+    /// A chat the call switched to before its screen opened (the app may be in the background,
+    /// on a watch or locked), kept alive by the call until the chat screen takes over.
+    @ObservationIgnored private var ownedChat: ChatModel?
     @ObservationIgnored private weak var chat: ChatModel?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var doneTalking = false
@@ -535,10 +543,15 @@ final class CandyCall {
 
     /// Carries on in another chat (see `moveCall`).
     func attach(to chat: ChatModel, owner: String) {
-        voice.cancel(owner: self.owner)
+        if owner != self.owner { voice.cancel(owner: self.owner) }
         self.chat = chat
         self.owner = owner
         handingOver = false
+        // The chat screen took over from the stand-in the call made while switching.
+        if let interim = ownedChat, interim !== chat {
+            ownedChat = nil
+            interim.stop()
+        }
     }
 
     func start() {
@@ -588,7 +601,9 @@ final class CandyCall {
         // Switching to the watch (or back) changes the mic: start the current take again on the new one.
         audio.onRouteChange = { [weak self] in self?.routeChanged() }
         talkOver = audio.micEngine != nil
-        try? await Task.sleep(nanoseconds: 900_000_000) // let a Bluetooth link settle so the greeting isn't clipped
+        // Let a Bluetooth watch or headset take the call before the greeting, so it isn't lost.
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        await audio.waitForBluetooth(timeout: 3)
         var choosing = askChat
         if askChat {
             await say(.chooseChat(await chatTitle()))
@@ -715,21 +730,23 @@ final class CandyCall {
             await say(line ?? .stayInChat(target.title))
             return true
         }
-        voice.cancel(owner: owner)
-        handingOver = true
+        // Switch right away, without waiting for the screen (it doesn't change while the phone is
+        // locked or the app is in the background): the call gets its own model for the new chat,
+        // and the chat screen takes the call over when it opens.
         let app = AppContainer.shared
+        let chatOwner = "\(app.settings.serverUrl)|\(target.id)"
+        let settings = app.settings
+        let next = ChatModel(
+            repository: app.repository, sessionId: target.id, voice: voice, voiceOwner: chatOwner,
+            initialDraft: settings.readDraft(chatOwner), saveDraft: { settings.writeDraft(chatOwner, $0) }
+        )
+        next.start()
+        let previous = chat
+        next.adoptCall(self)
+        ownedChat = next
+        previous?.releaseCall(self)
         app.callHandoff = self
         app.pendingCall = PendingCall(sessionId: target.id)
-        let deadline = Date().addingTimeInterval(6)
-        while handingOver && Date() < deadline {
-            guard await pause(0.1) else { return true }
-        }
-        if handingOver {
-            handingOver = false
-            if app.callHandoff === self { app.callHandoff = nil }
-            await say(.chatNotFound)
-            return true
-        }
         listedChats = []
         timing = nil
         await say(line ?? .switchedChat(target.title))

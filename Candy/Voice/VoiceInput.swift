@@ -331,6 +331,22 @@ final class CallAudio {
         }
     }
 
+    /// Waits (up to `timeout`) for the call's sound to move to a connected Bluetooth device.
+    /// Returns at once when none is connected.
+    func waitForBluetooth(timeout: TimeInterval) async {
+        let session = AVAudioSession.sharedInstance()
+        let available = session.availableInputs?.contains { [.bluetoothHFP, .bluetoothLE].contains($0.portType) } ?? false
+        guard available else { return }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            refreshRoute()
+            if bluetooth { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        // The engine restarts when the route changes; make sure it's running again.
+        player.start()
+    }
+
     /// A short tone that says "your turn".
     func chime() async {
         player.start()

@@ -25,7 +25,7 @@ enum CallLine: Equatable {
 
     private var englishText: String {
         switch self {
-        case .greeting: return "Hi, it's Candy. What should we build?"
+        case .greeting: return "Hi, I'm Candy. What's up?"
         case .sendFailed: return "Sorry, I couldn't send that. Please try again."
         case .stopped: return "Stopped."
         case .notWorking: return "I'm not working on anything right now."
@@ -58,13 +58,13 @@ enum CallLine: Equatable {
         case .questionSkipped: return "Okay, I skipped the question."
         case .answeredOnScreen: return "Got your answer from the screen."
         case .ack(let n): return ["Okay.", "Hmm, okay.", "Got it.", "Sure, one sec."][((n % Self.ackCount) + Self.ackCount) % Self.ackCount]
-        case .chooseChat(let title): return "Hi, it's Candy. Continue “\(title)”, or another chat?"
+        case .chooseChat(let title): return "Hi, I'm Candy. Continue “\(title)”, or another chat?"
         case .stayInChat(let title): return "Okay, continuing “\(title)”. What should we do?"
         case .chatList(let titles):
             let items = titles.enumerated().map { "\($0.offset + 1): \($0.element)." }.joined(separator: " ")
             return "Your recent chats. \(items) Say a number or a name, or new chat."
         case .switchedChat(let title): return "Okay, now in “\(title)”. What should we do?"
-        case .newChat(let project): return "New chat in \(project). What should we build?"
+        case .newChat(let project): return "New chat in \(project). What's up?"
         case .chatNotFound: return "I couldn't find that chat. Say a chat name, a number, or new chat."
         case .noChats: return "There are no other chats yet. Say new chat to start one."
         }
@@ -72,7 +72,7 @@ enum CallLine: Equatable {
 
     private var hindiText: String {
         switch self {
-        case .greeting: return "हाय, मैं Candy. बताइए, आज क्या बनाएँ?"
+        case .greeting: return "हाय, मैं Candy. बोलो, क्या चल रहा है?"
         case .sendFailed: return "माफ़ कीजिए, ये भेजा नहीं जा सका। फिर से बोलिए।"
         case .stopped: return "रोक दिया।"
         case .notWorking: return "अभी कोई काम नहीं चल रहा।"
@@ -111,7 +111,7 @@ enum CallLine: Equatable {
             let items = titles.enumerated().map { "\($0.offset + 1): \($0.element)।" }.joined(separator: " ")
             return "आपकी हाल की चैट्स। \(items) नंबर या नाम बोलिए, या new chat।"
         case .switchedChat(let title): return "ठीक है, अब “\(title)” में। बताइए, क्या करना है?"
-        case .newChat(let project): return "\(project) में नई चैट। बताइए, क्या बनाएँ?"
+        case .newChat(let project): return "\(project) में नई चैट। बोलो, क्या चल रहा है?"
         case .chatNotFound: return "वो चैट नहीं मिली। चैट का नाम, नंबर या new chat बोलिए।"
         case .noChats: return "अभी कोई और चैट नहीं है। नई चैट के लिए new chat बोलिए।"
         }

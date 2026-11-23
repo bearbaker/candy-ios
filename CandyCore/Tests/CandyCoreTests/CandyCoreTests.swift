@@ -771,7 +771,7 @@ final class ChatSwitchTests: XCTestCase {
     func testChatLines() {
         XCTAssertEqual(CallLine.chatList(["Fix login", "Cart"]).text(hindi: false),
                        "Your recent chats. 1: Fix login. 2: Cart. Say a number or a name, or new chat.")
-        XCTAssertEqual(CallLine.chooseChat("Fix login").text(hindi: false), "Hi, it's Candy. Continue “Fix login”, or another chat?")
+        XCTAssertEqual(CallLine.chooseChat("Fix login").text(hindi: false), "Hi, I'm Candy. Continue “Fix login”, or another chat?")
         XCTAssertEqual(CallLine.switchedChat("Cart").text(hindi: true), "ठीक है, अब “Cart” में। बताइए, क्या करना है?")
     }
 }

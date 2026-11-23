@@ -64,7 +64,7 @@ enum CallLine: Equatable {
             let items = titles.enumerated().map { "\($0.offset + 1): \($0.element)." }.joined(separator: " ")
             return "Your recent chats. \(items) Say a number or a name, or new chat."
         case .switchedChat(let title): return "Okay, now in “\(title)”. What should we do?"
-        case .newChat(let project): return "New chat in \(project). What's up?"
+        case .newChat(let project): return "New chat in \(project). What are we up to?"
         case .chatNotFound: return "I couldn't find that chat. Say a chat name, a number, or new chat."
         case .noChats: return "There are no other chats yet. Say new chat to start one."
         }
@@ -111,7 +111,7 @@ enum CallLine: Equatable {
             let items = titles.enumerated().map { "\($0.offset + 1): \($0.element)।" }.joined(separator: " ")
             return "आपकी हाल की चैट्स। \(items) नंबर या नाम बोलिए, या new chat।"
         case .switchedChat(let title): return "ठीक है, अब “\(title)” में। बताइए, क्या करना है?"
-        case .newChat(let project): return "\(project) में नई चैट। बोलो, क्या चल रहा है?"
+        case .newChat(let project): return "\(project) में नई चैट। बताओ, क्या करना है?"
         case .chatNotFound: return "वो चैट नहीं मिली। चैट का नाम, नंबर या new chat बोलिए।"
         case .noChats: return "अभी कोई और चैट नहीं है। नई चैट के लिए new chat बोलिए।"
         }

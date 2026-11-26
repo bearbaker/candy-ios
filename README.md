@@ -2,7 +2,7 @@
 
 **Code in Hindi, Hinglish or English, from your iPhone, on your own laptop.**
 
-This is the iOS version of [Candy](../opencode-android), an unofficial remote
+This is the iOS version of Candy, an unofficial remote
 control for [OpenCode](https://opencode.ai), the coding agent that runs on your
 PC. You speak or type what you want, and the agent on your laptop writes the
 code, runs the tests and reports back. Your code stays on your PC.
@@ -149,5 +149,8 @@ opencode-ios/
 
 ## Status
 
-First port (1.0.0). The Swift logic is unit-tested; the SwiftUI app has not
-yet been compiled — the first GitHub Actions run will show any build errors.
+Live on the App Store. Builds run on GitHub Actions; the Swift core is unit-tested.
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE).

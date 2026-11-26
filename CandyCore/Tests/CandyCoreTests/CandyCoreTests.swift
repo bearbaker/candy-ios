@@ -775,3 +775,62 @@ final class ChatSwitchTests: XCTestCase {
         XCTAssertEqual(CallLine.switchedChat("Cart").text(hindi: true), "ठीक है, अब “Cart” में। बताइए, क्या करना है?")
     }
 }
+
+final class ModelChoiceTests: XCTestCase {
+    func testMapsModelsWithEfforts() throws {
+        let json = #"{"data":[{"id":"gpt-5","providerID":"openai","name":"GPT-5","enabled":true,"variants":[{"id":"high"},{"id":"minimal"},{"id":"low"}]},{"id":"old","providerID":"openai","name":"Old","enabled":false,"variants":[]},{"id":"claude","providerID":"anthropic"}]}"#
+        let models = Mappers.models(try XCTUnwrap(JSON.object(json)))
+        XCTAssertEqual(models.map(\.ref), ["openai/gpt-5", "anthropic/claude"])
+        XCTAssertEqual(models[0].variants, ["minimal", "low", "high"])
+        XCTAssertEqual(models[1].variants, [])
+        XCTAssertEqual(models[1].name, "anthropic/claude")
+    }
+
+    func testSessionKeepsTheEffort() throws {
+        let json = #"{"data":{"id":"s","model":{"providerID":"openai","id":"gpt-5","variant":"high"}}}"#
+        let session = Mappers.session(try XCTUnwrap(JSON.object(json)))
+        XCTAssertEqual(session.model, "openai/gpt-5")
+        XCTAssertEqual(session.variant, "high")
+        let plain = Mappers.session(try XCTUnwrap(JSON.object(#"{"data":{"id":"s","model":{"providerID":"a","id":"b"}}}"#)))
+        XCTAssertNil(plain.variant)
+    }
+
+    func testLabelsAndOrder() {
+        let models = [ModelInfo(providerID: "anthropic", modelID: "sonnet", name: "Claude Sonnet", variants: ["low", "high"])]
+        XCTAssertEqual(ModelChoice.label(model: "anthropic/sonnet", variant: "high", models: models), "Claude Sonnet · High")
+        XCTAssertEqual(ModelChoice.label(model: "anthropic/sonnet", variant: nil, models: models), "Claude Sonnet")
+        XCTAssertEqual(ModelChoice.label(model: "x/unknown-model", variant: "xhigh", models: models), "unknown-model · Extra high")
+        XCTAssertEqual(ModelChoice.label(model: nil, variant: nil, models: models), "Default model")
+        XCTAssertEqual(ModelChoice.ordered(["max", "custom", "low", "high", "low"]), ["low", "high", "max", "custom"])
+        XCTAssertEqual(ModelChoice.providerName("openai"), "OpenAI")
+        XCTAssertEqual(ModelChoice.providerName("github-copilot"), "GitHub Copilot")
+        XCTAssertEqual(ModelChoice.providerName("my-local-llm"), "My Local Llm")
+    }
+
+    func testSearchGroupsAndCarryOver() {
+        let models = [
+            ModelInfo(providerID: "openai", modelID: "gpt-5", name: "GPT-5", variants: ["low", "high"]),
+            ModelInfo(providerID: "anthropic", modelID: "claude-sonnet", name: "Claude Sonnet", variants: ["high", "max"]),
+            ModelInfo(providerID: "anthropic", modelID: "claude-haiku", name: "Claude Haiku"),
+        ]
+        XCTAssertEqual(ModelChoice.search(models, "claude son").map(\.modelID), ["claude-sonnet"])
+        XCTAssertEqual(ModelChoice.search(models, "openai").map(\.modelID), ["gpt-5"])
+        XCTAssertEqual(ModelChoice.search(models, "").count, 3)
+        XCTAssertEqual(ModelChoice.byProvider(models).map(\.provider), ["anthropic", "openai"])
+        XCTAssertEqual(ModelChoice.byProvider(models).first?.models.map(\.modelID), ["claude-sonnet", "claude-haiku"])
+        XCTAssertEqual(ModelChoice.carryOver("high", to: models[1]), "high")
+        XCTAssertNil(ModelChoice.carryOver("low", to: models[1]))
+        XCTAssertNil(ModelChoice.carryOver("high", to: models[2]))
+        XCTAssertEqual(ModelChoice.remember("a", in: ["b", "a", "c", "d", "e"]), ["a", "b", "c", "d"])
+    }
+
+    func testDemoSwitchesModel() {
+        let demo = DemoBackend(replyDelayMs: 10)
+        let id = demo.sessions(search: nil).first!.id
+        let gpt = DemoData.models().first { $0.modelID == "gpt-5" }!
+        demo.switchModel(id, model: gpt, variant: "high")
+        let session = try? demo.session(id)
+        XCTAssertEqual(session?.model, "openai/gpt-5")
+        XCTAssertEqual(session?.variant, "high")
+    }
+}

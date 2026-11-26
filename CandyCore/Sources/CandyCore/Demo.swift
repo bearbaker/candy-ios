@@ -21,6 +21,10 @@ protocol ChatDataSource: AnyObject {
     func replyQuestion(sessionId: String, questionId: String, answers: [String: QuestionValue]) async throws
     /// Leaves a question unanswered; the agent is told it was skipped and carries on.
     func dismissQuestion(sessionId: String, questionId: String) async throws
+    /// Models the agent can use, with their effort levels.
+    func models() async throws -> [ModelInfo]
+    /// Switches the chat's model (and effort) from the agent's next step on.
+    func switchModel(sessionId: String, model: ModelInfo, variant: String?) async throws
     func events() -> AsyncStream<ServerEvent>
     /// Raw bytes of a file in the project, e.g. a screenshot the agent saved.
     func readFile(directory: String?, path: String) async throws -> Data
@@ -63,9 +67,10 @@ enum DemoData {
 
     static func models() -> [ModelInfo] {
         [
-            ModelInfo(providerID: "anthropic", modelID: "claude-sonnet", name: "Claude Sonnet"),
-            ModelInfo(providerID: "openai", modelID: "gpt-5", name: "GPT-5"),
-            ModelInfo(providerID: "google", modelID: "gemini-pro", name: "Gemini Pro"),
+            ModelInfo(providerID: "anthropic", modelID: "claude-sonnet", name: "Claude Sonnet", variants: ["low", "medium", "high", "max"]),
+            ModelInfo(providerID: "anthropic", modelID: "claude-haiku", name: "Claude Haiku"),
+            ModelInfo(providerID: "openai", modelID: "gpt-5", name: "GPT-5", variants: ["minimal", "low", "medium", "high"]),
+            ModelInfo(providerID: "google", modelID: "gemini-pro", name: "Gemini Pro", variants: ["low", "high"]),
         ]
     }
 
@@ -306,6 +311,16 @@ final class DemoBackend: @unchecked Sendable {
     func projects() -> [Project] { DemoData.projects() }
     func agents() -> [AgentInfo] { DemoData.agents() }
     func models() -> [ModelInfo] { DemoData.models() }
+
+    func switchModel(_ id: String, model: ModelInfo, variant: String?) {
+        locked {
+            update(id) {
+                $0.model = model.ref
+                $0.variant = variant
+            }
+        }
+        emit()
+    }
 
     /// Pretends to run a capture command: the demo screenshot is served for any `.candy/shots/` path.
     func runShell(command: String) async throws -> String {

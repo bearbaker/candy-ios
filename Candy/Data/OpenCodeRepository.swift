@@ -63,7 +63,9 @@ final class OpenCodeRepository: ChatDataSource {
         if !settings.agent.isEmpty { body["agent"] = settings.agent }
         let parts = settings.model.split(separator: "/", maxSplits: 1).map(String.init)
         if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
-            body["model"] = ["providerID": parts[0], "id": parts[1]]
+            var ref: JSONObject = ["providerID": parts[0], "id": parts[1]]
+            if let variant = settings.modelVariant.nonBlank { ref["variant"] = variant }
+            body["model"] = ref
         }
         if let directory = directory?.nonBlank { body["location"] = ["directory": directory] }
         return Mappers.session(try await client.object("POST", "api/session", body: body))
@@ -134,6 +136,13 @@ final class OpenCodeRepository: ChatDataSource {
         // With a message the agent carries on with its own choice instead of stopping.
         _ = try await client.data("DELETE", "api/session/\(Net.segment(sessionId))/form/\(Net.segment(questionId))",
                                   query: [URLQueryItem(name: "message", value: "The user skipped this question. Use your best judgement and continue.")])
+    }
+
+    func switchModel(sessionId: String, model: ModelInfo, variant: String?) async throws {
+        if isDemo { demo.switchModel(sessionId, model: model, variant: variant); return }
+        var ref: JSONObject = ["providerID": model.providerID, "id": model.modelID]
+        if let variant { ref["variant"] = variant }
+        _ = try await client.data("POST", "api/session/\(Net.segment(sessionId))/model", body: ["model": ref])
     }
 
     func agents() async throws -> [AgentInfo] {

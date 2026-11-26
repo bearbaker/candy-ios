@@ -23,6 +23,8 @@ struct Session: Identifiable, Equatable, Hashable, Sendable {
     var agent: String?
     var model: String?
     var outcome: String?
+    /// The model's effort level ("variant" in OpenCode), like "high"; nil for the model's default.
+    var variant: String? = nil
 }
 
 /// An agent as returned by `GET /api/agent`.
@@ -38,6 +40,8 @@ struct ModelInfo: Identifiable, Equatable, Sendable {
     var providerID: String
     var modelID: String
     var name: String
+    /// Effort levels the model offers ("low", "medium", "high"…), in OpenCode's order. Empty when it has none.
+    var variants: [String] = []
 
     /// `provider/id` reference used when creating sessions.
     var ref: String { "\(providerID)/\(modelID)" }

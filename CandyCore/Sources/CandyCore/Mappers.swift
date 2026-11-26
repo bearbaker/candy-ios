@@ -46,8 +46,10 @@ enum Mappers {
         let o = root.obj("data") ?? root
         let time = o.obj("time")
         var modelRef: String? = nil
+        var variant: String? = nil
         if let m = o.obj("model"), let provider = m.str("providerID"), let id = m.str("id") {
             modelRef = "\(provider)/\(id)"
+            variant = m.str("variant")?.nonBlank
         }
         let created = time?.i64("created") ?? 0
         return Session(
@@ -59,7 +61,8 @@ enum Mappers {
             cost: o.dbl("cost") ?? 0,
             agent: o.str("agent"),
             model: modelRef,
-            outcome: o.str("outcome")
+            outcome: o.str("outcome"),
+            variant: variant
         )
     }
 
@@ -74,7 +77,12 @@ enum Mappers {
     static func models(_ root: JSONObject) -> [ModelInfo] {
         root.objects("data").compactMap {
             guard let id = $0.str("id"), let provider = $0.str("providerID") else { return nil }
-            return ModelInfo(providerID: provider, modelID: id, name: $0.str("name")?.nonBlank ?? "\(provider)/\(id)")
+            // Switched-off models can't be used, so they aren't offered.
+            let enabled = ($0["enabled"] as? Bool) ?? ($0["enabled"] as? NSNumber)?.boolValue ?? true
+            if !enabled { return nil }
+            let variants = $0.objects("variants").compactMap { $0.str("id")?.nonBlank }
+            return ModelInfo(providerID: provider, modelID: id, name: $0.str("name")?.nonBlank ?? "\(provider)/\(id)",
+                             variants: ModelChoice.ordered(variants))
         }
     }
 

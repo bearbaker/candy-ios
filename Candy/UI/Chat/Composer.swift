@@ -4,6 +4,7 @@ import UIKit
 /// The message box: draft editor, mic, voice-mode picker and send.
 struct Composer: View {
     let model: ChatModel
+    @State private var pickingModel = false
 
     private var voice: VoiceInput { model.voice }
     private var ownVoice: Bool { voice.status.owner == model.voiceOwner }
@@ -11,6 +12,9 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if !busy {
+                ModelPill(label: model.modelLabel) { pickingModel = true }
+            }
             if busy { voiceStatus }
             if ownVoice, voice.status.phase == .error {
                 HStack {
@@ -55,6 +59,7 @@ struct Composer: View {
         }
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 8)
         .background(Palette.background)
+        .sheet(isPresented: $pickingModel) { ModelPickerSheet(model: model) }
     }
 
     private var canSend: Bool {

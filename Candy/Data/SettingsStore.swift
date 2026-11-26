@@ -13,11 +13,14 @@ final class SettingsStore {
     private(set) var token: String
     private(set) var agent: String
     private(set) var model: String
+    /// Effort for new chats' model ("high"…); blank for the model's default.
+    private(set) var modelVariant: String
 
     init() {
         serverUrl = defaults.string(forKey: Keys.serverUrl) ?? ""
         agent = defaults.string(forKey: Keys.agent) ?? ""
         model = defaults.string(forKey: Keys.model) ?? ""
+        modelVariant = defaults.string(forKey: Keys.modelVariant) ?? ""
         token = Keychain.read(Keys.token) ?? ""
     }
 
@@ -26,7 +29,17 @@ final class SettingsStore {
     func setServerUrl(_ value: String) { defaults.set(value, forKey: Keys.serverUrl); serverUrl = value }
     func setToken(_ value: String) { Keychain.write(Keys.token, value); token = value }
     func setAgent(_ value: String) { defaults.set(value, forKey: Keys.agent); agent = value }
-    func setModel(_ value: String) { defaults.set(value, forKey: Keys.model); model = value }
+    /// The default model for new chats; a new model starts at its default effort unless one is given.
+    func setModel(_ value: String, variant: String = "") {
+        defaults.set(value, forKey: Keys.model)
+        defaults.set(variant, forKey: Keys.modelVariant)
+        model = value
+        modelVariant = variant
+    }
+
+    /// Models picked lately in chats, newest first.
+    var recentModels: [String] { defaults.stringArray(forKey: Keys.recentModels) ?? [] }
+    func setRecentModels(_ value: [String]) { defaults.set(value, forKey: Keys.recentModels) }
 
     /// Project folder new chats are created in; blank until the user picks one.
     var projectDir: String { defaults.string(forKey: Keys.project) ?? "" }
@@ -44,9 +57,11 @@ final class SettingsStore {
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("draft:") {
             defaults.removeObject(forKey: key)
         }
-        for key in [Keys.serverUrl, Keys.agent, Keys.model, Keys.project] { defaults.removeObject(forKey: key) }
+        for key in [Keys.serverUrl, Keys.agent, Keys.model, Keys.modelVariant, Keys.recentModels, Keys.project] {
+            defaults.removeObject(forKey: key)
+        }
         Keychain.write(Keys.token, "")
-        serverUrl = ""; token = ""; agent = ""; model = ""
+        serverUrl = ""; token = ""; agent = ""; model = ""; modelVariant = ""
         if let cookies = HTTPCookieStorage.shared.cookies {
             cookies.forEach { HTTPCookieStorage.shared.deleteCookie($0) }
         }
@@ -57,6 +72,8 @@ final class SettingsStore {
         static let token = "token"
         static let agent = "agent"
         static let model = "model"
+        static let modelVariant = "model_variant"
+        static let recentModels = "recent_models"
         static let project = "project_dir"
     }
 }

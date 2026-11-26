@@ -1,6 +1,12 @@
 import Foundation
 import Observation
 
+/// A model and effort picked in the chat.
+struct ModelPick: Equatable {
+    var ref: String
+    var variant: String?
+}
+
 /// A screenshot Candy took on the PC itself (not through the agent), shown in the chat timeline.
 struct LocalShot: Identifiable, Equatable {
     enum State: Equatable {
@@ -23,6 +29,12 @@ final class ChatModel {
     private(set) var permissions: [PermissionRequest] = []
     /// Questions the agent asked (OpenCode's question tool), oldest first.
     private(set) var questions: [AgentQuestion] = []
+    /// Models the agent can use, with their effort levels (loaded once per chat).
+    private(set) var models: [ModelInfo] = []
+    private(set) var modelsLoading = false
+    private(set) var modelsError: String?
+    /// A model and effort just picked here, shown until the server reports the chat using it.
+    private(set) var pendingModel: ModelPick?
     private(set) var loading = true
     private(set) var sending = false
     private(set) var working = false
@@ -73,6 +85,7 @@ final class ChatModel {
         let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         refreshes = continuation
         tasks.append(Task { [weak self] in await self?.load(silent: false) })
+        loadModels()
         // Throttle, not debounce: continuous tokens must never postpone a refresh forever.
         tasks.append(Task { [weak self] in
             for await _ in stream {
@@ -109,6 +122,43 @@ final class ChatModel {
     }
 
     func refresh() { refreshes?.yield() }
+
+    // MARK: Model and effort
+
+    /// The chat's model ("provider/id") and effort, including a pick not yet confirmed by the server.
+    var currentModel: String? { pendingModel?.ref ?? session?.model }
+    var currentVariant: String? { pendingModel.map { $0.variant } ?? session?.variant }
+    var currentModelInfo: ModelInfo? { models.first { $0.ref == currentModel } }
+    var modelLabel: String { ModelChoice.label(model: currentModel, variant: currentVariant, models: models) }
+
+    func loadModels(force: Bool = false) {
+        guard force || models.isEmpty, !modelsLoading else { return }
+        modelsLoading = true
+        modelsError = nil
+        Task {
+            defer { modelsLoading = false }
+            do { models = try await repository.models() } catch { modelsError = Errors.friendly(error) }
+        }
+    }
+
+    /// Switches this chat to `model` at `variant` effort (from the agent's next step on),
+    /// and makes it the default for new chats.
+    func chooseModel(_ model: ModelInfo, variant: String?) {
+        let previous = pendingModel
+        pendingModel = ModelPick(ref: model.ref, variant: variant)
+        let settings = AppContainer.shared.settings
+        settings.setModel(model.ref, variant: variant ?? "")
+        settings.setRecentModels(ModelChoice.remember(model.ref, in: settings.recentModels))
+        Task {
+            do {
+                try await repository.switchModel(sessionId: sessionId, model: model, variant: variant)
+                refresh()
+            } catch {
+                pendingModel = previous
+                self.error = "Couldn't switch the model. " + Errors.friendly(error)
+            }
+        }
+    }
 
     // MARK: Draft and dictation
 
@@ -406,6 +456,7 @@ final class ChatModel {
             let (s, m, p) = try await (loadedSession, loadedMessages, loadedPermissions)
             let q = await loadedQuestions
             session = s
+            if let pick = pendingModel, s.model == pick.ref, s.variant == pick.variant { pendingModel = nil }
             if m != messages { messages = m }
             if p != permissions { permissions = p }
             if q != questions { questions = q }

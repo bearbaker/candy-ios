@@ -126,13 +126,13 @@ final class OpenCodeRepository: ChatDataSource {
     }
 
     func replyQuestion(sessionId: String, questionId: String, answers: [String: QuestionValue]) async throws {
-        if isDemo { return }
+        if isDemo { demo.replyQuestion(sessionId: sessionId, questionId: questionId, answers: answers); return }
         _ = try await client.data("POST", "api/session/\(Net.segment(sessionId))/form/\(Net.segment(questionId))/reply",
                                   body: QuestionValue.reply(answers))
     }
 
     func dismissQuestion(sessionId: String, questionId: String) async throws {
-        if isDemo { return }
+        if isDemo { demo.dismissQuestion(sessionId: sessionId, questionId: questionId); return }
         // With a message the agent carries on with its own choice instead of stopping.
         _ = try await client.data("DELETE", "api/session/\(Net.segment(sessionId))/form/\(Net.segment(questionId))",
                                   query: [URLQueryItem(name: "message", value: "The user skipped this question. Use your best judgement and continue.")])

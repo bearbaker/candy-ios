@@ -77,6 +77,7 @@ enum DemoData {
     static func sessions(now: Millis = nowMillis()) -> [Session] {
         [
             session("demo-dark", "Add dark mode to settings", weather, now - minute * 2, 0.02),
+            session("demo-button", "Make the checkout button stand out", shop, now - minute * 3, 0.03),
             session("demo-crash", "Fix login crash", shop, now - minute * 4, 0.04),
             session("demo-spinner", "Login pe loading spinner", shop, now - minute * 25, 0.06),
             session("demo-explain", "Explain the project structure", weather, now - hour * 20, 0.01),
@@ -121,6 +122,13 @@ enum DemoData {
                             tools: [ToolCall(id: "d-install", name: "bash", status: "running", input: "npm install use-dark-mode", output: nil, error: nil)],
                             created: t - minute * 2, finished: false),
             ],
+            "demo-button": [
+                user("b1", "Make the checkout button stand out more", t - minute * 4),
+                ChatMessage(id: "b2", role: .assistant,
+                            text: "A few ways to do that. Which one do you like?",
+                            tools: [ToolCall(id: "b-question", name: "question", status: "running", input: "How should the checkout button stand out?", output: nil, error: nil)],
+                            created: t - minute * 3, finished: false),
+            ],
             "demo-explain": [
                 user("e1", "Explain the project structure to me like I'm new here", t - hour * 20 - minute),
                 assistant("e2",
@@ -138,6 +146,18 @@ enum DemoData {
     static func permissions() -> [String: [PermissionRequest]] {
         ["demo-dark": [PermissionRequest(id: "perm-install", sessionID: "demo-dark", action: "bash",
                                          resources: ["npm install use-dark-mode"], message: "Install a new package")]]
+    }
+
+    /// The demo agent's open question, so the question card and voice answers can be tried.
+    static func questions() -> [String: [AgentQuestion]] {
+        let options = ["Bold colour (Recommended)", "Bigger button", "Gentle pulse"].map {
+            AgentQuestion.Option(value: $0, label: $0, detail: nil)
+        }
+        let field = AgentQuestion.Field(key: "q0", title: "Checkout button",
+                                        text: "How should the checkout button stand out?",
+                                        kind: .pick, options: options, custom: true)
+        return ["demo-button": [AgentQuestion(id: "form-button", sessionID: "demo-button",
+                                              title: "Checkout button", fields: [field])]]
     }
 
     static func titleFor(_ prompt: String) -> String {
@@ -220,6 +240,7 @@ final class DemoBackend: @unchecked Sendable {
     private var sessionList: [Session] = []
     private var messageMap: [String: [ChatMessage]] = [:]
     private var permissionMap: [String: [PermissionRequest]] = [:]
+    private var questionMap: [String: [AgentQuestion]] = [:]
     private var pending: [String: Task<Void, Never>] = [:]
     private var listeners: [UUID: AsyncStream<ServerEvent>.Continuation] = [:]
     private var nextId = 1
@@ -253,6 +274,7 @@ final class DemoBackend: @unchecked Sendable {
             sessionList = DemoData.sessions()
             messageMap = DemoData.messages()
             permissionMap = DemoData.permissions()
+            questionMap = DemoData.questions()
         }
     }
 
@@ -295,6 +317,7 @@ final class DemoBackend: @unchecked Sendable {
             sessionList.removeAll { $0.id == id }
             messageMap[id] = nil
             permissionMap[id] = nil
+            questionMap[id] = nil
         }
         emit()
     }
@@ -306,8 +329,7 @@ final class DemoBackend: @unchecked Sendable {
 
     func messages(_ id: String) -> [ChatMessage] { locked { messageMap[id] ?? [] } }
     func permissions(_ id: String) -> [PermissionRequest] { locked { permissionMap[id] ?? [] } }
-    /// The demo agent never asks questions.
-    func questions(_ id: String) -> [AgentQuestion] { [] }
+    func questions(_ id: String) -> [AgentQuestion] { locked { questionMap[id] ?? [] } }
     func projects() -> [Project] { DemoData.projects() }
     func agents() -> [AgentInfo] { DemoData.agents() }
     func models() -> [ModelInfo] { DemoData.models() }
@@ -382,8 +404,42 @@ final class DemoBackend: @unchecked Sendable {
                 messageMap[id] = list
             }
             permissionMap[id] = nil
+            questionMap[id] = nil
         }
         emit()
+    }
+
+    func replyQuestion(sessionId: String, questionId: String, answers: [String: QuestionValue]) {
+        locked {
+            let question = questionMap[sessionId]?.first { $0.id == questionId }
+            questionMap[sessionId]?.removeAll { $0.id == questionId }
+            let choice = question?.fields.compactMap { field in answers[field.key].map(field.describe) }
+                .joined(separator: ", ").nonBlank ?? "a bold colour"
+            finishQuestion(sessionId, text: "SAY: Done. I went with \(choice.lowercased()).\n\n" +
+                "Updated the checkout button with your pick: \(choice). It shows on the cart and payment screens.")
+        }
+        emit()
+    }
+
+    func dismissQuestion(sessionId: String, questionId: String) {
+        locked {
+            questionMap[sessionId]?.removeAll { $0.id == questionId }
+            finishQuestion(sessionId, text: "SAY: No problem. I went with a bold colour.\n\n" +
+                "You skipped the question, so I gave the checkout button a bold colour. Easy to change later.")
+        }
+        emit()
+    }
+
+    /// Caller must hold the lock.
+    private func finishQuestion(_ sessionId: String, text: String) {
+        guard var list = messageMap[sessionId],
+              let index = list.lastIndex(where: { $0.role == .assistant && !$0.finished }) else { return }
+        list[index].text = text
+        list[index].tools = list[index].tools.map {
+            var t = $0; t.status = "completed"; t.output = "Answered"; return t
+        } + [ToolCall(id: "demo-t-button", name: "edit", status: "completed", input: "src/components/CheckoutButton.tsx", output: "+12 −3", error: nil)]
+        list[index].finished = true
+        messageMap[sessionId] = list
     }
 
     func replyPermission(sessionId: String, requestId: String, decision: String) {

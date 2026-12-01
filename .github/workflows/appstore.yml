@@ -35,7 +35,7 @@ jobs:
       - name: Build for the simulator
         run: |
           set -o pipefail
-          xcodebuild -project Candy.xcodeproj -scheme Candy -configuration Release \
+          xcodebuild -project Candy.xcodeproj -scheme Candy -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tee sim-build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
           grep -q "BUILD SUCCEEDED" sim-build.log
@@ -62,7 +62,7 @@ jobs:
           xcrun simctl ui "$UDID" appearance light
           xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
-          xcrun simctl install "$UDID" build/Build/Products/Release-iphonesimulator/Candy.app
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/Candy.app
           mkdir -p shots/raw shots/upload
           n=1
           for screen in sessions chat-spinner chat-dark chat-crash setup settings; do

@@ -224,6 +224,23 @@ final class DemoTests: XCTestCase {
         XCTAssertEqual(demo.messages("demo-crash").last?.text, "Stopped.")
     }
 
+    func testDemoQuestion() {
+        let demo = DemoBackend()
+        let question = demo.questions("demo-button").first!
+        XCTAssertEqual(question.fields.first?.options.count, 3)
+        XCTAssertTrue(question.fields.first!.custom)
+        demo.replyQuestion(sessionId: "demo-button", questionId: question.id, answers: ["q0": .text("Bigger button")])
+        XCTAssertTrue(demo.questions("demo-button").isEmpty)
+        let last = demo.messages("demo-button").last!
+        XCTAssertTrue(last.finished)
+        XCTAssertTrue(last.text.contains("Bigger button"))
+
+        let other = DemoBackend()
+        other.dismissQuestion(sessionId: "demo-button", questionId: "form-button")
+        XCTAssertTrue(other.questions("demo-button").isEmpty)
+        XCTAssertTrue(other.messages("demo-button").last!.finished)
+    }
+
     func testEventsAreBroadcast() async {
         let demo = DemoBackend()
         let stream = demo.events()

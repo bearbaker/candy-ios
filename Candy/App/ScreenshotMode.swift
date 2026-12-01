@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// App Store screenshots. The "App Store" workflow launches Candy in the simulator with
-/// `-uiScreenshots <screen>`, and Candy opens the demo on that screen. Not used otherwise.
+/// App Store screenshots. The "App Store" workflow launches a Debug simulator build with
+/// `-uiScreenshots <screen>`, and Candy opens the demo on that screen.
+/// Debug builds only: the switch doesn't exist in TestFlight or App Store builds.
+#if DEBUG
 enum ScreenshotMode {
     /// The screen to show, or nil for a normal launch.
     static let screen: String? = {
@@ -24,8 +26,15 @@ enum ScreenshotMode {
         case "chat-crash": return [.chat("demo-crash")]
         case "chat-spinner": return [.chat("demo-spinner")]
         case "chat-dark": return [.chat("demo-dark")]
+        case "chat-question": return [.chat("demo-button")]
         case "settings": return [.settings]
         default: return []
         }
     }
 }
+#else
+enum ScreenshotMode {
+    static let screen: String? = nil
+    @MainActor static func prepare(_ app: AppContainer) -> [Route] { [] }
+}
+#endif

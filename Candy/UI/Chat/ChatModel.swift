@@ -21,6 +21,21 @@ struct LocalShot: Identifiable, Equatable {
     var state: State
 }
 
+/// A Chrome macro Candy replayed on the PC (no model), shown in the chat timeline.
+struct MacroRunItem: Identifiable, Equatable {
+    enum State: Equatable {
+        case running
+        case finished(Macros.Run, shot: String)
+        case failed(String)
+    }
+
+    let id: String
+    let macro: Macros.Info
+    let params: [String: String]
+    let created: Millis
+    var state: State
+}
+
 @MainActor
 @Observable
 final class ChatModel {
@@ -47,6 +62,8 @@ final class ChatModel {
     private(set) var call: CandyCall?
     /// Screenshots taken directly in this chat, newest last.
     private(set) var localShots: [LocalShot] = []
+    /// Macros run in this chat, newest last.
+    private(set) var macroRuns: [MacroRunItem] = []
 
     let sessionId: String
     let voiceOwner: String
@@ -326,6 +343,69 @@ final class ChatModel {
     func askAgentInstead(_ shot: LocalShot) {
         dropShot(shot.id)
         askAgentForScreenshot(shot.kind)
+    }
+
+    // MARK: Macros
+
+    /// The macros recorded on the PC (runs `macro.mjs list` through the shell API).
+    func loadMacros() async -> Macros.ListOutcome {
+        let directory = session?.directory
+        do {
+            let output = try await repository.runShell(
+                directory: directory,
+                command: Macros.listCommand(os: DirectShot.detect(directory: directory)),
+                timeoutMs: 30_000
+            )
+            return Macros.parseList(output)
+        } catch {
+            return .failed(macroError(error))
+        }
+    }
+
+    func runMacro(_ macro: Macros.Info, params: [String: String]) {
+        Task { await playMacro(macro, params: params) }
+    }
+
+    func retryMacro(_ item: MacroRunItem) {
+        macroRuns.removeAll { $0.id == item.id }
+        runMacro(item.macro, params: item.params)
+    }
+
+    /// Replays a recorded macro on the PC; the result card shows extracted text and a screenshot.
+    @discardableResult
+    func playMacro(_ macro: Macros.Info, params: [String: String]) async -> MacroRunItem.State {
+        let directory = session?.directory
+        let shot = Macros.newShotPath()
+        let now = nowMillis()
+        let id = "macro-\(now)-\(macro.name)"
+        macroRuns.append(MacroRunItem(id: id, macro: macro, params: params, created: now, state: .running))
+        let state: MacroRunItem.State
+        if let command = Macros.playCommand(name: macro.name, params: params, shot: shot,
+                                            os: DirectShot.detect(directory: directory)) {
+            do {
+                let output = try await repository.runShell(
+                    directory: directory, command: command, timeoutMs: Macros.timeoutMs(steps: macro.steps))
+                switch Macros.parseRun(output) {
+                case .finished(let run): state = .finished(run, shot: shot)
+                case .notInstalled: state = .failed(Macros.setupHint)
+                case .noNode: state = .failed("Install Node.js on your PC to run macros.")
+                case .failed(let message): state = .failed(message)
+                }
+            } catch {
+                state = .failed(macroError(error))
+            }
+        } else {
+            state = .failed("That macro name isn't valid.")
+        }
+        if let index = macroRuns.firstIndex(where: { $0.id == id }) { macroRuns[index].state = state }
+        return state
+    }
+
+    private func macroError(_ error: Error) -> String {
+        if Errors.isOffline(error) { return "Can't reach your PC." }
+        if let candy = error as? CandyError { return candy.message }
+        if (error as? HTTPStatusError)?.code == 404 { return "Update OpenCode on your PC: macros need its shell API." }
+        return Errors.friendly(error)
     }
 
     private func setShot(_ id: String, _ state: LocalShot.State) {

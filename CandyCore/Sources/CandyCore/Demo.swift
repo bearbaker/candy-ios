@@ -347,6 +347,14 @@ final class DemoBackend: @unchecked Sendable {
     /// Pretends to run a capture command: the demo screenshot is served for any `.candy/shots/` path.
     func runShell(command: String) async throws -> String {
         try await Task.sleep(nanoseconds: 700_000_000)
+        if command.contains("macro.mjs") {
+            if command.contains("'list'") {
+                return #"[{"name":"yt-search","description":"Search YouTube and play the first video","params":["query"],"steps":4},"#
+                    + #"{"name":"open-mail","description":"Open my inbox","params":[],"steps":2}]"#
+            }
+            return #"{"ok":true,"macro":"yt-search","stepsDone":4,"stepsTotal":4,"extracted":{"title":"Lofi beats to code to"},"#
+                + #""url":"https://www.youtube.com/watch?v=demo","ms":2140}"#
+        }
         return "CANDY_URL=http://localhost:5173\nCANDY_OK"
     }
 

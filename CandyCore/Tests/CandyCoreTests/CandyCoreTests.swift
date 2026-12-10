@@ -471,6 +471,62 @@ final class DirectShotTests: XCTestCase {
     }
 }
 
+final class MacrosTests: XCTestCase {
+    func testWindowsCommandIsPlainPowerShell() throws {
+        let play = try XCTUnwrap(Macros.playCommand(name: "yt-search", params: ["query": #"it's "lofi""#, "bad key!": "x"],
+                                                    shot: ".candy/shots/1-macro.png", os: .windows))
+        XCTAssertFalse(play.contains("\""), "double quotes get mangled on the way to PowerShell")
+        XCTAssertTrue(play.contains(#"'.candy\macro\macro.mjs'"#))
+        XCTAssertTrue(play.contains(#"& node $m 'play' 'yt-search' '--query=it''s ''lofi''' '--shot=.candy/shots/1-macro.png'"#))
+        XCTAssertFalse(play.contains("bad key"))
+        XCTAssertTrue(Macros.listCommand(os: .windows).contains("& node $m 'list'"))
+        XCTAssertNil(Macros.playCommand(name: "x; rm -rf /", params: [:], shot: "a.png", os: .windows))
+    }
+
+    func testUnixCommandQuotes() throws {
+        let play = try XCTUnwrap(Macros.playCommand(name: "mail", params: ["q": "a'b"], shot: ".candy/shots/2-macro.png", os: .mac))
+        XCTAssertTrue(play.contains(#"node "$m" 'play' 'mail' '--q=a'\''b' '--shot=.candy/shots/2-macro.png'"#))
+        XCTAssertEqual(Macros.newShotPath(now: 7), ".candy/shots/7-macro.png")
+    }
+
+    func testParseList() {
+        let output = "(node:12) ExperimentalWarning: something\r\n"
+            + #"[{"name":"yt-search","description":" Play it ","params":["query"],"steps":4},{"name":"bad.json","error":"invalid JSON"},"#
+            + #"{"name":"a-mail","params":[],"steps":2}]"#
+        guard case .ok(let macros) = Macros.parseList(output) else { return XCTFail("expected macros") }
+        XCTAssertEqual(macros.map(\.name), ["a-mail", "yt-search"])
+        XCTAssertEqual(macros[1].description, "Play it")
+        XCTAssertEqual(macros[1].params, ["query"])
+        XCTAssertEqual(macros[0].title, "A mail")
+        XCTAssertEqual(Macros.parseList("CANDY_NOMACRO\r\n"), .notInstalled)
+        XCTAssertEqual(Macros.parseList("CANDY_NONODE"), .noNode)
+        XCTAssertEqual(Macros.parseList("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'playwright-core' imported from"), .notInstalled)
+        XCTAssertEqual(Macros.parseList(#"{"ok":false,"error":"boom"}"#), .failed("boom"))
+        XCTAssertEqual(Macros.parseList(""), .failed("Couldn't read your macros."))
+    }
+
+    func testParseRun() {
+        let ok = #"{"ok":true,"macro":"yt","stepsDone":4,"stepsTotal":4,"extracted":{"title":" Lofi ","text1":"","b":"x"},"url":"https://y.t/w","ms":2140}"#
+        guard case .finished(let run) = Macros.parseRun(ok) else { return XCTFail("expected a run") }
+        XCTAssertTrue(run.ok)
+        XCTAssertNil(run.error)
+        XCTAssertEqual(run.extracted.map { $0.key }, ["b", "title"])
+        XCTAssertEqual(run.extracted.last?.value, "Lofi")
+        XCTAssertEqual(run.ms, 2140)
+
+        let failed = #"{"ok":false,"error":"Element not found: \"Nope\"","failedStep":6,"stepsDone":5,"stepsTotal":7,"extracted":{}}"#
+        guard case .finished(let bad) = Macros.parseRun(failed) else { return XCTFail("expected a run") }
+        XCTAssertFalse(bad.ok)
+        XCTAssertEqual(bad.failedStep, 6)
+        XCTAssertEqual(bad.error, #"Element not found: "Nope""#)
+
+        XCTAssertEqual(Macros.parseRun(#"{"ok":false,"error":"Missing params: query (pass --query=...)"}"#),
+                       .failed("Missing params: query (pass --query=...)"))
+        XCTAssertEqual(Macros.parseRun("CANDY_NOMACRO"), .notInstalled)
+        XCTAssertEqual(Macros.parseRun("garbage"), .failed("The macro didn't finish: garbage"))
+    }
+}
+
 final class VoiceCommandTests: XCTestCase {
     func testCommands() {
         XCTAssertEqual(VoiceCommand.parse("Stop.", permissionPending: false), .stop)

@@ -9,6 +9,7 @@ struct ChatView: View {
     @State private var doneSeconds: Int?
     @State private var workStartedAt = Date()
     @State private var zoomed: ZoomedImage?
+    @State private var showingMacros = false
 
     init(sessionId: String, app: AppContainer) {
         let owner = "\(app.settings.serverUrl)|\(sessionId)"
@@ -76,6 +77,7 @@ struct ChatView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: model.call == nil)
         .fullScreenCover(item: $zoomed) { ZoomView(image: $0.image) }
+        .sheet(isPresented: $showingMacros) { MacrosSheet(model: model) }
         .onAppear {
             model.start()
             container.lastChatId = model.sessionId
@@ -140,6 +142,8 @@ struct ChatView: View {
             Button { model.startCall() } label: { Image(systemName: "phone") }
                 .accessibilityLabel("Call Candy")
                 .disabled(model.sending)
+            Button { atBottom = true; showingMacros = true } label: { Image(systemName: "play.rectangle") }
+                .accessibilityLabel("Run a macro")
             Menu {
                 Button { atBottom = true; model.requestScreenshot(.app) } label: {
                     Label("Screenshot the app", systemImage: "iphone")
@@ -157,17 +161,21 @@ struct ChatView: View {
         }
     }
 
-    private var itemCount: Int { model.messages.count + model.localShots.count + (model.working ? 1 : 0) }
+    private var itemCount: Int {
+        model.messages.count + model.localShots.count + model.macroRuns.count + (model.working ? 1 : 0)
+    }
 
-    /// Messages with directly taken screenshots slotted in by time.
+    /// Messages with directly taken screenshots and macro runs slotted in by time.
     private var timeline: [TimelineItem] {
         var items = model.messages.map(TimelineItem.message)
-        for shot in model.localShots {
+        let local: [(created: Millis, item: TimelineItem)] = model.localShots.map { (created: $0.created, item: TimelineItem.shot($0)) }
+            + model.macroRuns.map { (created: $0.created, item: TimelineItem.macro($0)) }
+        for entry in local.sorted(by: { $0.created < $1.created }) {
             let after = items.lastIndex { item in
-                if case .message(let message) = item { return message.created <= shot.created }
+                if case .message(let message) = item { return message.created <= entry.created }
                 return true
             }
-            items.insert(.shot(shot), at: after.map { $0 + 1 } ?? 0)
+            items.insert(entry.item, at: after.map { $0 + 1 } ?? 0)
         }
         return items
     }
@@ -194,6 +202,11 @@ struct ChatView: View {
                                               onRetry: { model.retryShot(shot) },
                                               onAskAgent: { model.askAgentInstead(shot) })
                                     .id(shot.id)
+                            case .macro(let run):
+                                MacroRunCard(item: run, load: model.screenshot,
+                                             onZoom: { zoomed = ZoomedImage(image: $0) },
+                                             onRetry: { model.retryMacro(run) })
+                                    .id(run.id)
                             }
                         }
                         if model.working { WorkingIndicator().id("working") }
@@ -240,11 +253,13 @@ struct ChatView: View {
 private enum TimelineItem: Identifiable {
     case message(ChatMessage)
     case shot(LocalShot)
+    case macro(MacroRunItem)
 
     var id: String {
         switch self {
         case .message(let message): return message.id
         case .shot(let shot): return shot.id
+        case .macro(let run): return run.id
         }
     }
 }
